@@ -26,10 +26,9 @@ import (
 )
 
 type api struct {
-	db         *store.Postgres
-	cache      *store.Cache
-	baseURL    string
-	renderDemo bool
+	db      *store.Postgres
+	cache   *store.Cache
+	baseURL string
 }
 
 func main() {
@@ -66,7 +65,7 @@ func main() {
 		}
 	}
 
-	handler := &api{db: db, cache: cache, baseURL: cfg.RedirectBaseURL, renderDemo: cfg.RenderDemo}
+	handler := &api{db: db, cache: cache, baseURL: cfg.RedirectBaseURL}
 	mux := http.NewServeMux()
 	httpx.Health(mux, func() error { return db.Ping(context.Background()) })
 	metrics := &httpx.Metrics{}
@@ -162,15 +161,6 @@ func (a *api) createLink(w http.ResponseWriter, r *http.Request) {
 	if err := validateDestination(input.Destination); err != nil {
 		httpx.Error(w, http.StatusUnprocessableEntity, "invalid_destination", err.Error())
 		return
-	}
-	if a.renderDemo {
-		destination, _ := url.ParseRequestURI(input.Destination)
-		host := strings.ToLower(destination.Hostname())
-		if destination.User != nil || destination.Port() != "" ||
-			(host != "example.com" && host != "example.org" && host != "example.net") {
-			httpx.Error(w, http.StatusUnprocessableEntity, "demo_destination", "Try a URL on example.com, example.org, or example.net in the public demo.")
-			return
-		}
 	}
 	if input.Redirect == 0 {
 		input.Redirect = http.StatusFound
