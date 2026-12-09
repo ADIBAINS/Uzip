@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 
 	"github.com/adilbains/uzip/internal/model"
@@ -158,6 +159,28 @@ func (p *Postgres) CreateAPIKey(ctx context.Context, tenantID, name, prefix stri
 		err = tx.Commit(ctx)
 	}
 	return key, err
+}
+
+func (p *Postgres) AuthenticateAPIKey(ctx context.Context, hash []byte) (model.Principal, error) {
+	var principal model.Principal
+	tx, err := p.Pool.Begin(ctx)
+	if err != nil {
+		return principal, err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `SELECT set_config('app.api_key_hash', $1, true)`, hex.EncodeToString(hash)); err != nil {
+		return principal, err
+	}
+	err = tx.QueryRow(ctx, `UPDATE api_keys SET last_used_at=now()
+		WHERE key_hash=$1 AND revoked_at IS NULL RETURNING id, tenant_id`, hash).
+		Scan(&principal.APIKeyID, &principal.TenantID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return principal, nil
+	}
+	if err != nil {
+		return principal, err
+	}
+	return principal, tx.Commit(ctx)
 }
 
 func (p *Postgres) ListAPIKeys(ctx context.Context, tenantID string) ([]model.APIKey, error) {

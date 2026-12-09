@@ -23,13 +23,19 @@ type contextKey string
 
 const principalKey contextKey = "principal"
 
+const (
+	APIKeyPrefix = "uz_live_"
+	APIKeyBytes  = 32
+)
+
 type Verifier struct {
-	Issuer   string
-	Audience string
-	DevMode  bool
-	client   *http.Client
-	mu       sync.RWMutex
-	keys     map[string]*rsa.PublicKey
+	Issuer       string
+	Audience     string
+	DevMode      bool
+	LookupAPIKey func(context.Context, []byte) (model.Principal, error)
+	client       *http.Client
+	mu           sync.RWMutex
+	keys         map[string]*rsa.PublicKey
 }
 
 func NewVerifier(issuer, audience string, dev bool) *Verifier {
@@ -40,15 +46,35 @@ func (v *Verifier) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var principal model.Principal
 		var err error
-		if v.DevMode && r.Header.Get("X-User-ID") != "" {
+		token := r.Header.Get("Authorization")
+		scheme, value, hasScheme := strings.Cut(token, " ")
+		bearer := hasScheme && strings.EqualFold(scheme, "Bearer")
+		if bearer {
+			token = value
+		}
+		encoded, isAPIKey := strings.CutPrefix(token, APIKeyPrefix)
+		if bearer && isAPIKey && v.LookupAPIKey != nil {
+			if len(encoded) != base64.RawURLEncoding.EncodedLen(APIKeyBytes) {
+				httpx.Error(w, http.StatusUnauthorized, "unauthorized", "invalid API key")
+				return
+			}
+			if _, decodeErr := base64.RawURLEncoding.Strict().DecodeString(encoded); decodeErr == nil {
+				digest := sha256.Sum256([]byte(token))
+				principal, err = v.LookupAPIKey(r.Context(), digest[:])
+				if err != nil {
+					httpx.Error(w, http.StatusServiceUnavailable, "authentication_unavailable", "could not verify API key")
+					return
+				}
+			}
+		} else if v.DevMode && r.Header.Get("X-User-ID") != "" {
 			principal = model.Principal{
 				UserID: r.Header.Get("X-User-ID"), TenantID: r.Header.Get("X-Tenant-ID"),
 				Role: defaultString(r.Header.Get("X-Role"), "owner"), Email: r.Header.Get("X-Email"),
 			}
 		} else {
-			principal, err = v.verify(r.Context(), strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+			principal, err = v.verify(r.Context(), token)
 		}
-		if err != nil || principal.UserID == "" || principal.TenantID == "" {
+		if err != nil || (principal.UserID == "" && principal.APIKeyID == "") || principal.TenantID == "" {
 			httpx.Error(w, http.StatusUnauthorized, "unauthorized", "valid authentication and tenant context are required")
 			return
 		}
@@ -70,11 +96,25 @@ func RateLimit(mux *http.ServeMux, limit func(context.Context, string, int, time
 			return
 		}
 		key := "user:" + p.TenantID + ":" + p.UserID + ":" + pattern
+		if p.APIKeyID != "" {
+			key = "api-key:" + p.TenantID + ":" + p.APIKeyID + ":" + pattern
+		}
 		if delay, err := limit(r.Context(), key, 300, time.Minute); err == nil && httpx.RateLimited(w, delay) {
 			return
 		}
 		mux.ServeHTTP(w, r)
 	})
+}
+
+func RequireUser(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		p, _ := Principal(r.Context())
+		if p.UserID == "" {
+			httpx.Error(w, http.StatusForbidden, "forbidden", "a user session is required")
+			return
+		}
+		next(w, r)
+	}
 }
 
 func RequireRole(roles ...string) func(http.Handler) http.Handler {

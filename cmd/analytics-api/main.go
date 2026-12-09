@@ -45,17 +45,17 @@ func main() {
 		os.Exit(1)
 	}
 	defer cache.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	postgres, err := store.OpenPostgres(ctx, cfg.PostgresURL)
+	cancel()
+	if err != nil {
+		logger.Error("postgres", "error", err)
+		os.Exit(1)
+	}
+	defer postgres.Close()
 	app := &api{}
 	if cfg.RenderDemo {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		db, err := store.OpenPostgres(ctx, cfg.PostgresURL)
-		cancel()
-		if err != nil {
-			logger.Error("postgres", "error", err)
-			os.Exit(1)
-		}
-		defer db.Close()
-		app.store = db
+		app.store = postgres
 	} else {
 		db, err := analytics.Open(cfg.ClickHouseAddr, cfg.ClickHouseDB, cfg.ClickHouseUser, cfg.ClickHousePass, cfg.ClickHouseSecure)
 		if err != nil {
@@ -66,14 +66,25 @@ func main() {
 		app.store = db
 	}
 	mux := http.NewServeMux()
-	httpx.Health(mux, func() error { return app.store.Ping(context.Background()) })
+	httpx.Health(mux, func() error {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		if !cfg.RenderDemo {
+			if err := postgres.Ping(ctx); err != nil {
+				return err
+			}
+		}
+		return app.store.Ping(ctx)
+	})
 	metrics := &httpx.Metrics{}
 	mux.Handle("GET /metrics", metrics.Handler())
 	protected := http.NewServeMux()
 	protected.HandleFunc("GET /api/v1/analytics/summary", app.summary)
 	protected.HandleFunc("GET /api/v1/analytics/timeseries", app.timeseries)
 	protected.HandleFunc("GET /api/v1/analytics/breakdown/{dimension}", app.breakdown)
-	mux.Handle("/api/", auth.NewVerifier(cfg.CognitoIssuer, cfg.CognitoAudience, cfg.DevAuth).Middleware(auth.RateLimit(protected, cache.RateLimit)))
+	verifier := auth.NewVerifier(cfg.CognitoIssuer, cfg.CognitoAudience, cfg.DevAuth)
+	verifier.LookupAPIKey = postgres.AuthenticateAPIKey
+	mux.Handle("/api/", verifier.Middleware(auth.RateLimit(protected, cache.RateLimit)))
 	root := otelhttp.NewHandler(httpx.CORS(cfg.AllowedOrigins, metrics.Middleware(httpx.Recover(logger, httpx.Log(logger, mux)))), "http.server")
 	if err := httpx.Serve(cfg.Addr(), root, cfg.ShutdownTimeout, logger); err != nil {
 		logger.Error("server", "error", err)

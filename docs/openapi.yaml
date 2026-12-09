@@ -6,16 +6,19 @@ servers:
   - url: http://localhost:8080
 security:
   - bearerAuth: []
+  - apiKeyAuth: []
 paths:
   /api/v1/session:
     get:
       summary: Get the identity and workspace verified from the presented credential
+      security: [{ bearerAuth: [] }]
       responses:
         "200": { description: Verified principal }
         "401": { description: Missing or invalid credential }
   /api/v1/notifications:
     get:
       summary: List the 50 most recent notifications for the authenticated workspace member
+      security: [{ bearerAuth: [] }]
       responses:
         "200": { description: Notification inbox }
   /api/v1/links:
@@ -53,15 +56,19 @@ paths:
         "404": { description: Not found }
     delete:
       summary: Archive a link
+      security: [{ bearerAuth: [] }]
       responses:
         "204": { description: Archived }
+        "503": { description: Archive saved, but redirect cache confirmation failed. Retry the request to confirm. }
   /api/v1/api-keys:
     get:
       summary: List API key metadata
+      security: [{ bearerAuth: [] }]
       responses:
         "200": { description: API keys }
     post:
       summary: Create an API key; its secret is returned once
+      security: [{ bearerAuth: [] }]
       requestBody:
         required: true
         content:
@@ -75,6 +82,7 @@ paths:
   /api/v1/api-keys/{id}:
     delete:
       summary: Revoke an API key
+      security: [{ bearerAuth: [] }]
       parameters:
         - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
       responses:
@@ -110,6 +118,11 @@ paths:
 components:
   securitySchemes:
     bearerAuth: { type: http, scheme: bearer, bearerFormat: JWT }
+    apiKeyAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: Uzip API key
+      description: Use the issued secret as the bearer credential. A key belongs to its issuing workspace.
   schemas:
     CreateLink:
       type: object

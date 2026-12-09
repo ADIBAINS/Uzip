@@ -20,10 +20,11 @@ services:
     image: postgres:17-alpine
     environment:
       PGPASSWORD: uzip
-    command: ["psql", "-h", "postgres", "-U", "uzip", "-d", "uzip", "-v", "ON_ERROR_STOP=1", "-f", "/init/003_local_role_grants.sql", "-f", "/init/004_link_notifications.sql"]
+    command: ["psql", "-h", "postgres", "-U", "uzip", "-d", "uzip", "-v", "ON_ERROR_STOP=1", "-f", "/init/003_local_role_grants.sql", "-f", "/init/004_link_notifications.sql", "-f", "/init/005_api_key_auth.sql"]
     volumes:
       - ./migrations/postgres/003_local_role_grants.sql:/init/003_local_role_grants.sql:ro
       - ./migrations/postgres/004_link_notifications.sql:/init/004_link_notifications.sql:ro
+      - ./migrations/postgres/005_api_key_auth.sql:/init/005_api_key_auth.sql:ro
     depends_on:
       postgres: { condition: service_healthy }
 
@@ -152,6 +153,7 @@ services:
     depends_on:
       clickhouse: { condition: service_healthy }
       clickhouse-schema-init: { condition: service_completed_successfully }
+      postgres-role-init: { condition: service_completed_successfully }
 
   dashboard:
     build: ./web

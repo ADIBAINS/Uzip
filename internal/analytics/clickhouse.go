@@ -40,7 +40,7 @@ func (s *Store) Insert(ctx context.Context, event model.ClickEvent) error {
 }
 
 func (s *Store) Summary(ctx context.Context, tenantID, linkID string, from, to time.Time) (model.AnalyticsSummary, error) {
-	query := `SELECT count(), uniq(visitor_id) FROM click_events WHERE tenant_id=? AND occurred_at>=? AND occurred_at<? AND is_bot=0`
+	query := `SELECT count(), uniq(visitor_id) FROM click_events FINAL WHERE tenant_id=? AND occurred_at>=? AND occurred_at<? AND is_bot=0`
 	args := []any{tenantID, from, to}
 	if linkID != "" {
 		query += " AND link_id=?"
@@ -57,7 +57,7 @@ func (s *Store) TimeSeries(ctx context.Context, tenantID, linkID, interval strin
 		bucket = "toStartOfDay"
 	}
 	query := fmt.Sprintf(`SELECT %s(occurred_at) bucket, count(), uniq(visitor_id)
-		FROM click_events WHERE tenant_id=? AND occurred_at>=? AND occurred_at<? AND is_bot=0`, bucket)
+		FROM click_events FINAL WHERE tenant_id=? AND occurred_at>=? AND occurred_at<? AND is_bot=0`, bucket)
 	args := []any{tenantID, from, to}
 	if linkID != "" {
 		query += " AND link_id=?"
@@ -86,7 +86,7 @@ func (s *Store) Breakdown(ctx context.Context, tenantID, linkID, dimension strin
 	if !ok {
 		return nil, fmt.Errorf("unsupported dimension")
 	}
-	query := fmt.Sprintf(`SELECT if(empty(%s),'Unknown',%s), count() clicks FROM click_events
+	query := fmt.Sprintf(`SELECT if(empty(%s),'Unknown',%s), count() clicks FROM click_events FINAL
 		WHERE tenant_id=? AND occurred_at>=? AND occurred_at<? AND is_bot=0`, column, column)
 	args := []any{tenantID, from, to}
 	if linkID != "" {

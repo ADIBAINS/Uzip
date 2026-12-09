@@ -90,8 +90,8 @@ func main() {
 	mux.Handle("GET /metrics", metrics.Handler())
 	protected := http.NewServeMux()
 	protected.HandleFunc("GET /api/v1/links", handler.listLinks)
-	protected.HandleFunc("GET /api/v1/session", handler.session)
-	protected.HandleFunc("GET /api/v1/notifications", handler.listNotifications)
+	protected.HandleFunc("GET /api/v1/session", auth.RequireUser(handler.session))
+	protected.HandleFunc("GET /api/v1/notifications", auth.RequireUser(handler.listNotifications))
 	protected.HandleFunc("POST /api/v1/links", handler.createLink)
 	protected.HandleFunc("GET /api/v1/links/{id}", handler.getLink)
 	protected.Handle("DELETE /api/v1/links/{id}", auth.RequireRole("owner", "admin")(http.HandlerFunc(handler.archiveLink)))
@@ -99,6 +99,7 @@ func main() {
 	protected.Handle("POST /api/v1/api-keys", auth.RequireRole("owner", "admin")(http.HandlerFunc(handler.createAPIKey)))
 	protected.Handle("DELETE /api/v1/api-keys/{id}", auth.RequireRole("owner", "admin")(http.HandlerFunc(handler.revokeAPIKey)))
 	verifier := auth.NewVerifier(cfg.CognitoIssuer, cfg.CognitoAudience, cfg.DevAuth)
+	verifier.LookupAPIKey = db.AuthenticateAPIKey
 	mux.Handle("/api/", verifier.Middleware(auth.RateLimit(protected, cache.RateLimit)))
 	root := otelhttp.NewHandler(httpx.CORS(cfg.AllowedOrigins, metrics.Middleware(httpx.Recover(logger, httpx.Log(logger, mux)))), "http.server")
 	if err := httpx.Serve(cfg.Addr(), root, cfg.ShutdownTimeout, logger); err != nil {
@@ -120,12 +121,12 @@ func (a *api) createAPIKey(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusUnprocessableEntity, "invalid_name", "name must contain 1-80 characters")
 		return
 	}
-	raw := make([]byte, 32)
+	raw := make([]byte, auth.APIKeyBytes)
 	if _, err := rand.Read(raw); err != nil {
 		httpx.Error(w, 500, "key_generation_failed", "could not generate API key")
 		return
 	}
-	secret := "uz_live_" + base64.RawURLEncoding.EncodeToString(raw)
+	secret := auth.APIKeyPrefix + base64.RawURLEncoding.EncodeToString(raw)
 	digest := sha256.Sum256([]byte(secret))
 	key, err := a.db.CreateAPIKey(r.Context(), principal.TenantID, input.Name, secret[:12], digest[:])
 	if err != nil {
@@ -262,6 +263,8 @@ func (a *api) archiveLink(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	if err := a.cache.CacheArchivedLink(ctx, link); err != nil {
 		slog.Warn("could not invalidate archived link", "alias", link.Alias, "error", err)
+		httpx.Error(w, http.StatusServiceUnavailable, "archive_not_propagated", "Archive saved. The short URL may still redirect briefly. Retry to confirm.")
+		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

@@ -4,6 +4,7 @@ import "time"
 
 type Principal struct {
 	UserID        string
+	APIKeyID      string
 	TenantID      string
 	Role          string
 	Email         string

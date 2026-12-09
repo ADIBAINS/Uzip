@@ -4,6 +4,7 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
 	"os"
 	"testing"
 
@@ -45,6 +46,31 @@ func TestTenantRowLevelSecurity(t *testing.T) {
 	if _, err := db.ArchiveLink(ctx, tenantB, link.ID); err != ErrNotFound {
 		t.Fatalf("tenant B mutated tenant A link: %v", err)
 	}
+
+	digest := sha256.Sum256([]byte(uuid.NewString()))
+	key, err := db.CreateAPIKey(ctx, tenantA, "integration", "uz_live_test", digest[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	principal, err := db.AuthenticateAPIKey(ctx, digest[:])
+	if err != nil || principal.TenantID != tenantA || principal.APIKeyID != key.ID || principal.UserID != "" {
+		t.Fatalf("key authentication = %+v, %v", principal, err)
+	}
+	keys, err := db.ListAPIKeys(ctx, tenantA)
+	if err != nil || len(keys) != 1 || keys[0].LastUsedAt == nil {
+		t.Fatalf("key use was not recorded: %+v, %v", keys, err)
+	}
+	keys, err = db.ListAPIKeys(ctx, tenantB)
+	if err != nil || len(keys) != 0 {
+		t.Fatalf("tenant B accessed tenant A's key: %+v, %v", keys, err)
+	}
+	if err := db.RevokeAPIKey(ctx, tenantA, key.ID); err != nil {
+		t.Fatal(err)
+	}
+	if principal, err := db.AuthenticateAPIKey(ctx, digest[:]); err != nil || principal != (model.Principal{}) {
+		t.Fatalf("revoked key authentication = %+v, %v", principal, err)
+	}
+
 	for _, query := range []string{"RLS-", "EXAMPLE.COM"} {
 		matches, err := db.ListLinks(ctx, tenantA, query, 20, 0)
 		if err != nil || len(matches) != 1 || matches[0].ID != link.ID {

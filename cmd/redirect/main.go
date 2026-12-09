@@ -131,6 +131,18 @@ func (a *redirector) redirect(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusGone, "link_inactive", "link is expired or archived")
 		return
 	}
+	a.serveLink(w, r, link)
+}
+
+func (a *redirector) serveLink(w http.ResponseWriter, r *http.Request, link model.Link) {
+	if r.Method == http.MethodGet {
+		a.recordClick(r, link)
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	http.Redirect(w, r, link.Destination, link.Redirect)
+}
+
+func (a *redirector) recordClick(r *http.Request, link model.Link) {
 	carrier := propagation.MapCarrier{}
 	otel.GetTextMapPropagator().Inject(r.Context(), carrier)
 	event := model.ClickEvent{
@@ -143,8 +155,6 @@ func (a *redirector) redirect(w http.ResponseWriter, r *http.Request) {
 	default:
 		a.metrics.Error()
 	}
-	w.Header().Set("Cache-Control", "no-store")
-	http.Redirect(w, r, link.Destination, link.Redirect)
 }
 
 func (a *redirector) publishClicks(ctx context.Context, drained chan<- struct{}, publish func(context.Context, model.ClickEvent) error, logger *slog.Logger) {
