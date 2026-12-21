@@ -2,7 +2,7 @@ data "aws_availability_zones" "available" { state = "available" }
 
 module "vpc" {
   source               = "terraform-aws-modules/vpc/aws"
-  version              = "5.21.0"
+  version              = "6.9.0"
   name                 = local.name
   cidr                 = "10.20.0.0/16"
   azs                  = slice(data.aws_availability_zones.available.names, 0, 3)
