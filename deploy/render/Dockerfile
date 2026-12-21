@@ -23,8 +23,9 @@ RUN python3 /scripts/seed-demo.py --render /sample
 
 # Keep the Node runtime on the builder's musl ABI without shipping npm or Yarn.
 FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
-RUN apk upgrade --no-cache && apk add --no-cache bash tini ca-certificates libstdc++
+RUN apk upgrade --no-cache && apk add --no-cache bash tini ca-certificates libstdc++ libatomic
 COPY --from=dashboard /usr/local/bin/node /usr/local/bin/node
+RUN node --version
 WORKDIR /app
 COPY --from=backend /out/ /usr/local/bin/
 COPY --from=dashboard /app/.next/standalone ./

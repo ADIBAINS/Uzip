@@ -13,6 +13,9 @@ updates:
   - package-ecosystem: docker
     directories: ["/", "/web", "/deploy/render"]
     schedule: { interval: weekly }
+    groups:
+      go-images: { patterns: ["golang"] }
+      node-images: { patterns: ["node", "gcr.io/distroless/nodejs*"] }
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: weekly }
@@ -21,3 +24,6 @@ updates:
   - package-ecosystem: terraform
     directories: ["/infra/terraform", "/infra/bootstrap"]
     schedule: { interval: monthly }
+    groups:
+      aws-modules: { patterns: ["terraform-aws-modules/*"] }
+      provider-patches: { patterns: ["hashicorp/*"], update-types: ["patch"] }

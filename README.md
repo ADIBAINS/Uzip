@@ -29,7 +29,7 @@ Run `curl -i http://localhost:8081/kube-workshop` to generate a live trace. Open
 
 ## Development
 
-Use the Go version in [go.mod](go.mod) and Node 24. See [.env.example](.env.example) for host connections. To develop the dashboard separately, stop its Compose container and run `make web-install web-dev`.
+Use the Go version in [go.mod](go.mod) and Node 26. See [.env.example](.env.example) for host connections. To develop the dashboard separately, stop its Compose container and run `make web-install web-dev`.
 
 | Command | Purpose |
 | --- | --- |

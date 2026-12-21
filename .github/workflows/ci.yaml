@@ -46,7 +46,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with: { node-version: 24, cache: npm, cache-dependency-path: web/package-lock.json }
+        with: { node-version: 26, cache: npm, cache-dependency-path: web/package-lock.json }
       - run: npm ci --no-fund
       - run: npm run lint
       - run: npm run build
@@ -134,9 +134,39 @@ jobs:
           exit-code: "1"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: ${{ !cancelled() }}
-        with: { node-version: 24 }
+        with: { node-version: 26 }
       - run: npm audit --prefix web --audit-level=high
         if: ${{ !cancelled() }}
+
+  render:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env: { POSTGRES_USER: uzip, POSTGRES_PASSWORD: uzip, POSTGRES_DB: uzip }
+      redis:
+        image: redis:7.4-alpine
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - name: Build and start the hosted demo against an empty database
+        run: |
+          docker build -f deploy/render/Dockerfile -t uzip-render:ci .
+          docker run -d --name demo --network "${{ job.services.postgres.network }}" \
+            -p 127.0.0.1:10000:10000 -e UZIP_DEMO_DATASET=devops-v1 \
+            -e POSTGRES_URL=postgres://uzip:uzip@postgres:5432/uzip?sslmode=disable \
+            -e REDIS_URL=redis://redis:6379/0 uzip-render:ci
+          curl -fsS --retry 20 --retry-delay 2 --retry-all-errors http://localhost:10000/ready
+          curl -fsS http://localhost:10000/api/v1/links/stats |
+            jq -e '.data == {active:24, archived:2, expired:2}'
+      - name: Demo diagnostics
+        if: failure()
+        run: docker logs demo
+      - uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
+        with: { version: "${{ env.TRIVY_VERSION }}", cache: true }
+      - run: trivy image --image-src docker --scanners vuln --severity HIGH,CRITICAL --exit-code 1 uzip-render:ci
 
   system:
     if: github.event_name != 'schedule'
@@ -151,7 +181,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with: { node-version: 24, cache: npm, cache-dependency-path: web/package-lock.json }
+        with: { node-version: 26, cache: npm, cache-dependency-path: web/package-lock.json }
       - name: Build the six runtime images once
         run: bash scripts/build-images.sh
       - uses: aquasecurity/setup-trivy@81e514348e19b6112ce2a7e3ecbafe19c1e1f567 # v0.3.1
@@ -202,7 +232,7 @@ jobs:
 
   gate:
     if: always()
-    needs: [backend, dashboard, integration, platform, security, system]
+    needs: [backend, dashboard, integration, platform, security, render, system]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
