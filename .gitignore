@@ -7,7 +7,6 @@ web/tsconfig.tsbuildinfo
 .terraform/
 *.tfstate
 *.tfstate.*
-docs/
 crash.log
 .env.*
 !.env.example

@@ -2,7 +2,7 @@ resource "terraform_data" "cost_acknowledgement" {
   lifecycle {
     precondition {
       condition     = var.allow_expensive_stack
-      error_message = "Cost safety lock: this stack is not suitable for a $100 AWS Free Plan. Read docs/aws-100-credit-plan.md. Set allow_expensive_stack=true only if you intentionally accept paid infrastructure."
+      error_message = "Read deploy/README.md and review the paid resources before setting allow_expensive_stack=true."
     }
   }
 }

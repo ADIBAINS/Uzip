@@ -40,4 +40,4 @@ done
 kubeconform -strict -summary -kubernetes-version 1.36.0 \
   -schema-location default \
   -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
-  "$work"/*.yaml deploy/argocd/applications.yaml
+  "$work"/*.yaml deploy/argocd/base/applications.yaml

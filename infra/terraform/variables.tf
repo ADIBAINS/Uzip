@@ -34,7 +34,7 @@ variable "monthly_budget_usd" {
   default = 10
 }
 variable "allow_expensive_stack" {
-  description = "Explicit acknowledgement that this EKS/RDS/ElastiCache/MSK/NAT stack can cost far more than AWS Free Plan credits."
+  description = "Explicit acknowledgement that this stack creates paid infrastructure."
   type        = bool
   default     = false
 }
