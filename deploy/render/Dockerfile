@@ -30,6 +30,7 @@ WORKDIR /app
 COPY --from=backend /out/ /usr/local/bin/
 COPY --from=dashboard /app/.next/standalone ./
 COPY --from=dashboard /app/.next/static ./.next/static
+COPY --from=dashboard /app/public ./public
 COPY migrations/postgres/001_initial.sql migrations/postgres/004_link_notifications.sql \
     migrations/postgres/005_api_key_auth.sql migrations/postgres/006_activity.sql deploy/render/schema.sql /migrations/
 COPY --from=sample /sample/ /migrations/

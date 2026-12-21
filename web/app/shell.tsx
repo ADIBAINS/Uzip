@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { Activity, ArrowUpRight, Bell, ChartNoAxesCombined, KeyRound, LayoutGrid, Link2, LogOut, Menu, X } from "lucide-react";
+import { useInstall } from "./install";
 import { useAuth } from "./auth";
 
 const items = [
@@ -18,11 +19,12 @@ const adminItems = [
 ];
 
 export function Brand() {
-  return <Link href="/" className="brand" aria-label="Uzip overview"><span><Link2 size={25} strokeWidth={2.6}/></span>Uzip</Link>;
+  return <Link href="/" className="brand" aria-label="Uzip overview"><img src="/link-64.png" alt="" width="36" height="36"/>Uzip</Link>;
 }
 
 export function Shell({ children }: { children: React.ReactNode }) {
   const auth = useAuth();
+  const install = useInstall();
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
   const menu = useRef<HTMLButtonElement>(null);
@@ -35,35 +37,25 @@ export function Shell({ children }: { children: React.ReactNode }) {
     return () => window.removeEventListener("keydown", close);
   }, [open]);
 
-  if (!auth.ready) return <main className="welcome"><Brand/><p role="status">Loading workspace…</p></main>;
+  if (!auth.ready) return <main className="splash">
+    <img src="/link-192.png" width="112" height="112" alt="Uzip"/>
+    <div role="status" aria-label="Loading workspace"/>
+  </main>;
   if (!auth.authenticated) return <main className="welcome">
-    <Brand/>
+    <header><Brand/>{install}</header>
     <section className="welcome-body">
-      <div>
-        <p className="eyebrow">Link management</p>
-        <h1>Short links.<br/><em>Clear signals.</em></h1>
-        <p className="lede">Create short URLs, share QR codes and see which links bring people back.</p>
+      <div className="pitch">
+        <h1>Short links.<br/><span>Clear signals.</span></h1>
+        <p>Share a short URL or QR code. See where clicks come from and which links bring people back.</p>
         {auth.error && <p className="error" role="alert">{auth.error}</p>}
-        <button onClick={auth.login} disabled={auth.busy}>{auth.busy ? "Signing in…" : auth.demo ? "Enter demo workspace" : "Sign in with Cognito"} <ArrowUpRight size={19}/></button>
+        <button className="enter" onClick={auth.login} disabled={auth.busy}>
+          {auth.busy ? "Signing in…" : auth.demo ? "Enter demo workspace" : "Sign in with Cognito"} <ArrowUpRight/>
+        </button>
         <small>{auth.demo ? "Shared demo. Use public URLs only." : "Use your organization account to continue."}</small>
       </div>
-      <svg className="route-art" viewBox="0 0 420 420" aria-hidden="true">
-        <defs>
-          <pattern id="dots" width="16" height="16" patternUnits="userSpaceOnUse"><circle cx="8" cy="8" r="1" opacity=".23"/></pattern>
-          <path id="route" d="M-12 100 H242 A49 49 0 0 1 242 198 H154 A49 49 0 0 0 154 296 H435"/>
-        </defs>
-        <rect width="420" height="420" fill="var(--lime)"/>
-        <rect width="420" height="420" fill="url(#dots)"/>
-        <g fill="none" stroke="var(--color-accent-ink)">
-          <use href="#route" strokeWidth="42"/>
-          <use href="#route" strokeWidth="2" stroke="var(--lime)" strokeDasharray="8 10"/>
-          <path d="M240 355 362 233 M287 233H362V308" strokeWidth="35" />
-        </g>
-        <g transform="translate(55 57) rotate(-12 43 43)">
-          <rect width="86" height="86" rx="21" fill="var(--paper)" stroke="var(--color-accent-ink)" strokeWidth="3"/>
-          <Link2 x="12" y="12" width="62" height="62" color="var(--ink)" transform="rotate(-32 43 43)"/>
-        </g>
-      </svg>
+      <div className="link-art" aria-hidden="true">
+        <img src="/links.webp" alt="" width="960" height="960" fetchPriority="high"/>
+      </div>
     </section>
   </main>;
 
@@ -89,12 +81,14 @@ export function Shell({ children }: { children: React.ReactNode }) {
           {items.map(navItem)}
           {auth.admin && <><p className="eyebrow">Manage</p>{adminItems.map(navItem)}</>}
         </nav>
+        {install}
         <div className="tenant">
           <span className="avatar">{email[0].toUpperCase()}</span>
           <div><strong title={email}>{email}</strong><small>{auth.claims?.["custom:role"] ?? "Member"}</small></div>
           <button className="icon" onClick={auth.logout} disabled={auth.busy} aria-label="Sign out" title="Sign out"><LogOut size={17}/></button>
         </div>
       </aside>
+      {!open && <nav className="dock" aria-label="Quick navigation">{items.map(navItem)}</nav>}
       {open && <button className="backdrop" onClick={() => setOpen(false)} aria-label="Close navigation"/>}
       <main id="main-content" tabIndex={-1} inert={open}>
         {auth.error && <p className="error" role="alert">{auth.error}</p>}

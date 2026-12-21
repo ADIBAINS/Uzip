@@ -12,6 +12,10 @@ test("workspace lifecycle", async ({ page, isMobile }, info) => {
     }
   }
   async function navigate(name: string) {
+    if (isMobile && ["Analytics", "Links", "Notifications"].includes(name)) {
+      await page.getByRole("navigation", { name: "Quick navigation" }).getByRole("link", { name, exact: true }).click();
+      return;
+    }
     if (isMobile) await page.getByLabel("Toggle navigation").click();
     await page.getByRole("navigation").getByRole("link", { name, exact: true }).click();
   }

@@ -6,6 +6,8 @@
 **/*_test.go
 !web/app/
 !web/app/**
+!web/public/
+!web/public/**
 !web/package.json
 !web/package-lock.json
 !web/next.config.mjs
