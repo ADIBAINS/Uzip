@@ -1,6 +1,6 @@
 module "load_balancer_controller_irsa" {
   source  = "terraform-aws-modules/iam/aws//modules/iam-role-for-service-accounts-eks"
-  version = "5.59.0"
+  version = "6.12.0"
 
   role_name                              = "${local.name}-load-balancer-controller"
   attach_load_balancer_controller_policy = true
@@ -16,7 +16,7 @@ module "load_balancer_controller_irsa" {
 module "external_dns_irsa" {
   count   = var.hosted_zone_id == "" ? 0 : 1
   source  = "terraform-aws-modules/iam/aws//modules/iam-role-for-service-accounts-eks"
-  version = "5.59.0"
+  version = "6.12.0"
 
   role_name                     = "${local.name}-external-dns"
   attach_external_dns_policy    = true
@@ -134,7 +134,7 @@ resource "helm_release" "metrics_server" {
 module "ebs_csi_irsa" {
   count   = var.environment == "staging" ? 1 : 0
   source  = "terraform-aws-modules/iam/aws//modules/iam-role-for-service-accounts-eks"
-  version = "5.59.0"
+  version = "6.12.0"
 
   role_name             = "${local.name}-ebs-csi"
   attach_ebs_csi_policy = true

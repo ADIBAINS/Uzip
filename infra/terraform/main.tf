@@ -2,7 +2,7 @@ data "aws_availability_zones" "available" { state = "available" }
 
 module "vpc" {
   source               = "terraform-aws-modules/vpc/aws"
-  version              = "5.21.0"
+  version              = "6.9.0"
   name                 = local.name
   cidr                 = "10.20.0.0/16"
   azs                  = slice(data.aws_availability_zones.available.names, 0, 3)
@@ -18,7 +18,7 @@ module "vpc" {
 
 module "eks" {
   source                                   = "terraform-aws-modules/eks/aws"
-  version                                  = "20.37.2"
+  version                                  = "21.30.2"
   cluster_name                             = local.name
   cluster_version                          = "1.36"
   cluster_endpoint_public_access           = true
