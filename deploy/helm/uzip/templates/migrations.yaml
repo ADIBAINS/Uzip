@@ -5,103 +5,79 @@ metadata:
   name: {{ .Release.Name }}-migrations
   annotations: { argocd.argoproj.io/sync-wave: "-2" }
 data:
-  postgres.sql: |
-{{ .Files.Get "migrations/postgres.sql" | indent 4 }}
-  api-key-auth.sql: |
-{{ .Files.Get "migrations/api-key-auth.sql" | indent 4 }}
   app-role.sql: |
+    \getenv app_password APP_DATABASE_PASSWORD
     ALTER ROLE uzip_app LOGIN PASSWORD :'app_password';
-  notifications.sql: |
-{{ .Files.Get "migrations/notifications.sql" | indent 4 }}
-  clickhouse.sql: |
-{{ .Files.Get "migrations/clickhouse.sql" | indent 4 }}
+{{ (.Files.Glob "migrations/*.sql").AsConfig | indent 2 }}
+{{- range $name := list "postgres-migrate" "clickhouse-migrate" "kafka-topics" }}
 ---
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: {{ .Release.Name }}-postgres-migrate-{{ .Release.Revision }}
-  annotations:
-    argocd.argoproj.io/hook: Sync
-    argocd.argoproj.io/sync-wave: "1"
-    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation,HookSucceeded
-spec:
-  backoffLimit: 3
-  ttlSecondsAfterFinished: 3600
-  template:
-    metadata:
-      labels: { app.kubernetes.io/instance: {{ .Release.Name }} }
-    spec:
-      restartPolicy: OnFailure
-      containers:
-        - name: migrate
-          image: postgres:17-alpine
-          envFrom:
-            - { configMapRef: { name: {{ .Release.Name }}-config } }
-            - { secretRef: { name: {{ .Release.Name }}-secrets } }
-          command: ["/bin/sh","-ec"]
-          args:
-            - |
-              psql "$POSTGRES_ADMIN_URL" -v ON_ERROR_STOP=1 \
-                -f /migrations/postgres.sql -f /migrations/notifications.sql -f /migrations/api-key-auth.sql
-              psql "$POSTGRES_ADMIN_URL" -v ON_ERROR_STOP=1 -v app_password="$APP_DATABASE_PASSWORD" \
-                -f /migrations/app-role.sql
-          volumeMounts: [{ name: migrations, mountPath: /migrations }]
-      volumes: [{ name: migrations, configMap: { name: {{ .Release.Name }}-migrations } }]
----
-apiVersion: batch/v1
-kind: Job
-metadata:
-  name: {{ .Release.Name }}-clickhouse-migrate-{{ .Release.Revision }}
-  annotations:
-    argocd.argoproj.io/hook: Sync
-    argocd.argoproj.io/sync-wave: "1"
-    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation,HookSucceeded
-spec:
-  backoffLimit: 3
-  ttlSecondsAfterFinished: 3600
-  template:
-    metadata:
-      labels: { app.kubernetes.io/instance: {{ .Release.Name }} }
-    spec:
-      restartPolicy: OnFailure
-      containers:
-        - name: migrate
-          image: clickhouse/clickhouse-server:25.3-alpine
-          envFrom:
-            - { configMapRef: { name: {{ .Release.Name }}-config } }
-            - { secretRef: { name: {{ .Release.Name }}-secrets } }
-          command: ["/bin/sh","-ec"]
-          args:
-            - |
-              SECURE_FLAG=""
-              if [ "$CLICKHOUSE_SECURE" = "true" ]; then SECURE_FLAG="--secure"; fi
-              clickhouse-client $SECURE_FLAG --host "$CLICKHOUSE_HOST" --port "${CLICKHOUSE_PORT:-9000}" \
-                --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD" --multiquery < /migrations/clickhouse.sql
-          volumeMounts: [{ name: migrations, mountPath: /migrations }]
-      volumes: [{ name: migrations, configMap: { name: {{ .Release.Name }}-migrations } }]
----
-apiVersion: batch/v1
-kind: Job
-metadata:
-  name: {{ .Release.Name }}-kafka-topics-{{ .Release.Revision }}
+  name: {{ $.Release.Name }}-{{ $name }}-{{ $.Release.Revision }}
   annotations:
     argocd.argoproj.io/hook: Sync
     argocd.argoproj.io/sync-wave: "1"
     argocd.argoproj.io/hook-delete-policy: BeforeHookCreation,HookSucceeded
 spec:
   backoffLimit: 5
+  activeDeadlineSeconds: 360
   ttlSecondsAfterFinished: 3600
   template:
     metadata:
-      labels: { app.kubernetes.io/instance: {{ .Release.Name }} }
+      labels: { app.kubernetes.io/instance: {{ $.Release.Name }}, app.kubernetes.io/name: {{ $name }} }
     spec:
-      serviceAccountName: {{ .Release.Name }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      serviceAccountName: {{ ternary $.Release.Name (printf "%s-web" $.Release.Name) (eq $name "kafka-topics") }}
       restartPolicy: OnFailure
+      securityContext: { runAsNonRoot: true, runAsUser: 65532, seccompProfile: { type: RuntimeDefault } }
       containers:
-        - name: topics
-          image: "{{ .Values.global.imageRegistry }}/uzip-topic-init:{{ required "global.imageTag is required" .Values.global.imageTag }}"
+        - name: {{ $name }}
+          resources:
+            requests: { cpu: 25m, memory: 32Mi }
+            limits: { cpu: "1", memory: 256Mi }
+          securityContext:
+{{ include "uzip.restricted" $ | indent 12 }}
           envFrom:
-            - { configMapRef: { name: {{ .Release.Name }}-config } }
-            - { secretRef: { name: {{ .Release.Name }}-secrets } }
-          env: [{ name: KAFKA_RETRY_TOPIC, value: clicks.retry.v1 }]
+            - { configMapRef: { name: {{ $.Release.Name }}-config } }
+{{- if eq $name "postgres-migrate" }}
+          image: postgres:17-alpine
+          env:
+{{ include "uzip.secretEnv" (dict "root" $ "keys" (list "POSTGRES_ADMIN_URL" "APP_DATABASE_PASSWORD")) | indent 12 }}
+          command: ["/bin/sh","-ec"]
+          args:
+            - |
+              until pg_isready -d "$POSTGRES_ADMIN_URL" -t 2; do sleep 2; done
+              exec psql "$POSTGRES_ADMIN_URL" -X -1 -v ON_ERROR_STOP=1 \
+                -c 'SELECT pg_advisory_xact_lock(686635382721321786)' \
+                -f /migrations/postgres.sql -f /migrations/notifications.sql \
+                -f /migrations/api-key-auth.sql -f /migrations/activity.sql -f /migrations/app-role.sql
+{{- else if eq $name "clickhouse-migrate" }}
+          image: {{ $.Values.clickhouse.image }}
+          env:
+{{ include "uzip.secretEnv" (dict "root" $ "keys" (list "CLICKHOUSE_HOST" "CLICKHOUSE_PORT" "CLICKHOUSE_USER" "CLICKHOUSE_PASSWORD")) | indent 12 }}
+          command: ["/bin/sh","-ec"]
+          args:
+            - |
+              secure=""
+              if [ "$CLICKHOUSE_SECURE" = "true" ]; then secure="--secure"; fi
+              until clickhouse-client $secure --host "$CLICKHOUSE_HOST" --port "$CLICKHOUSE_PORT" --user "$CLICKHOUSE_USER" --query "SELECT 1"; do sleep 2; done
+              exec clickhouse-client $secure --host "$CLICKHOUSE_HOST" --port "$CLICKHOUSE_PORT" \
+                --user "$CLICKHOUSE_USER" --multiquery < /migrations/clickhouse.sql
+{{- else }}
+          image: {{ include "uzip.image" (dict "root" $ "name" "topic-init") | quote }}
+          imagePullPolicy: {{ $.Values.global.imagePullPolicy }}
+          env:
+{{ include "uzip.secretEnv" (dict "root" $ "keys" (list "KAFKA_BROKERS")) | indent 12 }}
+{{- end }}
+{{- if ne $name "kafka-topics" }}
+          volumeMounts:
+            - { name: migrations, mountPath: /migrations, readOnly: true }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - { name: migrations, configMap: { name: {{ $.Release.Name }}-migrations } }
+        - { name: tmp, emptyDir: { sizeLimit: 32Mi } }
+{{- end }}
+{{- end }}
 {{- end }}

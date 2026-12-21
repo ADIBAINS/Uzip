@@ -2,10 +2,13 @@ global:
   environment: production
   imageRegistry: 000000000000.dkr.ecr.us-east-1.amazonaws.com
   imageTag: dev
+  imageDigests: {}
+  requireDigests: false
   imagePullPolicy: IfNotPresent
 
 awsRegion: us-east-1
 serviceAccountRoleArn: ""
+secretReaderRoleArn: ""
 
 services:
   dashboard:
@@ -34,7 +37,19 @@ services:
     minReplicas: 2
     maxReplicas: 8
 
+autoscaling:
+  enabled: true
+  targetCPU: 65
+disruptionBudgets: true
+existingSecret: ""
+localDependencies: false
+
 config:
+  devAuth: false
+  trustProxy: true
+  cognitoDomain: ""
+  dashboardOrigin: https://app.example.com
+  traceRatio: "0.1"
   kafkaIAM: true
   clickhouseDatabase: uzip
   clickhouseSecure: true
@@ -51,7 +66,11 @@ externalSecrets:
   remoteSecretName: uzip/production/application
 
 secrets:
-  # Used only when externalSecrets.enabled=false.
+  # For local use only. Prefer existingSecret or External Secrets.
+  postgresAdminURL: ""
+  appDatabasePassword: ""
+  clickhouseHost: clickhouse
+  clickhousePort: "9000"
   postgresURL: ""
   redisURL: ""
   kafkaBrokers: ""
@@ -93,8 +112,28 @@ ingress:
     analytics-api: analytics.example.com
 
 networkPolicy:
+  ingressCIDRs: ["10.20.0.0/16"]
   enabled: true
 
 resources:
   requests: { cpu: 100m, memory: 128Mi }
   limits: { cpu: 1000m, memory: 512Mi }
+
+# Use the self-contained stack for local labs, or the operator CRDs with
+# your cluster monitoring installation. Metrics are never routed by the ALB.
+monitoring:
+  bundled: false
+  serviceMonitor: false
+  prometheusRule: false
+  labels: {}
+  namespace: monitoring
+  prometheusImage: prom/prometheus:v3.17.0
+  grafanaImage: grafana/grafana:13.4.0
+  collectorImage: otel/opentelemetry-collector:0.167.0
+  jaegerImage: jaegertracing/jaeger:2.13.0
+  retention: 24h
+  alertmanager: ""
+
+smokeTest:
+  enabled: true
+  image: curlimages/curl:8.16.0

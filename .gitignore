@@ -9,3 +9,14 @@ web/tsconfig.tsbuildinfo
 *.tfstate.*
 docs/
 crash.log
+.env.*
+!.env.example
+!.env.coexist.example
+*.tfvars
+*.tfvars.json
+**/backend.tf
+**/values-private.yaml
+coverage/
+web/playwright-report/
+web/test-results/
+*.tfplan

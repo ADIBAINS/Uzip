@@ -1,8 +1,8 @@
-export const demoMode = process.env.NEXT_PUBLIC_DEV_AUTH !== "false";
+export const demoMode = process.env.DEV_AUTH === "true";
 
 const services = {
-  control: process.env.CONTROL_API_URL || process.env.NEXT_PUBLIC_CONTROL_API || "http://localhost:8080",
-  analytics: process.env.ANALYTICS_API_URL || process.env.NEXT_PUBLIC_ANALYTICS_API || "http://localhost:8083",
+  control: process.env.CONTROL_API_URL || "http://localhost:8080",
+  analytics: process.env.ANALYTICS_API_URL || "http://localhost:8083",
 };
 
 const demoID = "00000000-0000-0000-0000-000000000001";

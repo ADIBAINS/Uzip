@@ -3,6 +3,9 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"github.com/prometheus/client_golang/prometheus"
+	"go.opentelemetry.io/otel/codes"
 	"log/slog"
 	"net/http"
 	"os"
@@ -25,14 +28,15 @@ import (
 )
 
 func main() {
-	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil)).With("service", "event-processor")
+	slog.SetDefault(logger)
 	cfg := config.Load("8082")
 	shutdownTracing, err := observability.Setup(context.Background(), "event-processor")
 	if err != nil {
 		logger.Error("tracing", "error", err)
 		os.Exit(1)
 	}
-	defer shutdownTracing(context.Background())
+	defer observability.Shutdown(shutdownTracing, logger)
 	clickHouse, err := analytics.Open(cfg.ClickHouseAddr, cfg.ClickHouseDB, cfg.ClickHouseUser, cfg.ClickHousePass, cfg.ClickHouseSecure)
 	if err != nil {
 		logger.Error("clickhouse", "error", err)
@@ -62,32 +66,33 @@ func main() {
 	notificationConsumer := events.NewConsumer(events.Config{Brokers: cfg.KafkaBrokers, Topic: cfg.KafkaTopic,
 		Group: cfg.KafkaGroup + "-notifications", IAM: cfg.KafkaIAM, Region: cfg.AWSRegion})
 	defer notificationConsumer.Close()
+	metrics := httpx.NewMetrics()
+	metrics.TrackProcessor()
 	notificationDone := make(chan struct{})
 	go func() {
 		defer close(notificationDone)
-		consumeNotificationClicks(ctx, notificationConsumer, db, logger)
+		consumeNotificationClicks(ctx, notificationConsumer, db, logger, metrics)
 	}()
 	defer func() {
 		stop()
 		<-notificationDone
 	}()
 	health := http.NewServeMux()
-	metrics := &httpx.Metrics{}
-	health.HandleFunc("GET /live", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
-	health.HandleFunc("GET /ready", func(w http.ResponseWriter, r *http.Request) {
-		if err := clickHouse.Ping(r.Context()); err != nil {
-			http.Error(w, "not ready", http.StatusServiceUnavailable)
-			return
+	httpx.Health(health, func(ctx context.Context) error {
+		if err := db.Ping(ctx); err != nil {
+			return err
 		}
-		w.WriteHeader(http.StatusOK)
+		return clickHouse.Ping(ctx)
 	})
 	health.Handle("GET /metrics", metrics.Handler())
+	server := &http.Server{Addr: cfg.Addr(), Handler: health, ReadHeaderTimeout: 5 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: time.Minute}
 	go func() {
-		if err := http.ListenAndServe(cfg.Addr(), health); err != nil {
+		if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			logger.Error("health server", "error", err)
 			stop()
 		}
 	}()
+	defer server.Close()
 	logger.Info("event processor started", "topic", cfg.KafkaTopic, "group", cfg.KafkaGroup)
 	for {
 		message, err := consumer.Fetch(ctx)
@@ -95,31 +100,47 @@ func main() {
 			if ctx.Err() != nil {
 				return
 			}
+			metrics.Clicks.WithLabelValues("fetch_error").Inc()
 			logger.Error("fetch", "error", err)
 			time.Sleep(time.Second)
 			continue
 		}
 		carrier := propagation.MapCarrier{}
 		var event model.ClickEvent
-		decodeErr := json.Unmarshal(message.Value, &event)
+		decodeErr := decodeClick(message.Value, &event)
 		if decodeErr == nil {
 			carrier.Set("traceparent", event.TraceParent)
 		}
 		eventContext := otel.GetTextMapPropagator().Extract(ctx, carrier)
-		eventContext, span := otel.Tracer("event-processor").Start(eventContext, "process click")
+		eventContext, span := otel.Tracer("event-processor").Start(eventContext, "process click", oteltrace.WithSpanKind(oteltrace.SpanKindConsumer))
+		log := logger.With("trace_id", span.SpanContext().TraceID().String())
 		sendToDLQ := decodeErr != nil
 		if sendToDLQ {
-			logger.Error("invalid event", "error", decodeErr, "offset", message.Offset)
+			log.Error("invalid event", "error", decodeErr, "offset", message.Offset)
 			span.RecordError(decodeErr)
 		} else {
 			enricher.Apply(&event)
 			for attempt := 1; attempt <= 3; attempt++ {
-				insertErr := clickHouse.Insert(eventContext, event)
+				insertCtx, cancel := context.WithTimeout(eventContext, 5*time.Second)
+				insertCtx, child := otel.Tracer("event-processor").Start(insertCtx, "clickhouse insert", oteltrace.WithSpanKind(oteltrace.SpanKindClient))
+				start := time.Now()
+				insertErr := clickHouse.Insert(insertCtx, event)
+				metrics.Insert.Observe(time.Since(start).Seconds())
+				if insertErr != nil {
+					child.SetStatus(codes.Error, "insert failed")
+				}
+				child.End()
+				cancel()
 				sendToDLQ = insertErr != nil
 				if !sendToDLQ {
+					metrics.Clicks.WithLabelValues("stored").Inc()
+					metrics.Age.Observe(max(0, time.Since(event.OccurredAt).Seconds()))
 					break
 				}
-				logger.Error("insert failed", "error", insertErr, "event_id", event.EventID, "attempt", attempt)
+				if attempt < 3 {
+					metrics.Clicks.WithLabelValues("retry").Inc()
+				}
+				log.Error("insert failed", "error", insertErr, "event_id", event.EventID, "attempt", attempt)
 				span.RecordError(insertErr)
 				if attempt < 3 && !waitForRetry(ctx, time.Duration(attempt)*time.Second) {
 					span.End()
@@ -127,7 +148,7 @@ func main() {
 				}
 			}
 		}
-		if sendToDLQ && !retryKafka(eventContext, logger, "dlq publish failed", func() error {
+		if sendToDLQ && !retryKafka(eventContext, log, metrics.Clicks.WithLabelValues("dlq_error"), "dlq publish failed", func() error {
 			if decodeErr != nil {
 				return dlq.PublishBytes(eventContext, message.Key, message.Value)
 			}
@@ -136,8 +157,12 @@ func main() {
 			span.End()
 			return
 		}
+		if sendToDLQ {
+			metrics.Clicks.WithLabelValues("dlq").Inc()
+			span.SetStatus(codes.Error, "sent to dead letter topic")
+		}
 		// A later commit on this partition would also advance past this message.
-		committed := retryKafka(eventContext, logger, "commit failed", func() error {
+		committed := retryKafka(eventContext, log, metrics.Clicks.WithLabelValues("commit_error"), "commit failed", func() error {
 			return consumer.Commit(eventContext, message)
 		})
 		span.End()
@@ -147,21 +172,20 @@ func main() {
 	}
 }
 
-func consumeNotificationClicks(ctx context.Context, consumer *events.Consumer, db *store.Postgres, logger *slog.Logger) {
+func consumeNotificationClicks(ctx context.Context, consumer *events.Consumer, db *store.Postgres, logger *slog.Logger, metrics *httpx.Metrics) {
 	for ctx.Err() == nil {
 		message, err := consumer.Fetch(ctx)
 		if err != nil {
 			if ctx.Err() == nil {
+				metrics.Clicks.WithLabelValues("notification_error").Inc()
 				logger.Error("fetch notification click", "error", err)
 				waitForRetry(ctx, time.Second)
 			}
 			continue
 		}
 		var event model.ClickEvent
-		if err := json.Unmarshal(message.Value, &event); err == nil && event.SchemaVersion == 1 &&
-			uuid.Validate(event.EventID) == nil && uuid.Validate(event.TenantID) == nil && uuid.Validate(event.LinkID) == nil &&
-			!enrichment.IsBot(event.UserAgent) {
-			if !retryKafka(ctx, logger, "record notification click", func() error {
+		if err := decodeClick(message.Value, &event); err == nil && !enrichment.IsBot(event.UserAgent) {
+			if !retryKafka(ctx, logger, metrics.Clicks.WithLabelValues("notification_error"), "record notification click", func() error {
 				queryCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 				defer cancel()
 				return db.RecordNotificationClick(queryCtx, event)
@@ -169,7 +193,7 @@ func consumeNotificationClicks(ctx context.Context, consumer *events.Consumer, d
 				return
 			}
 		}
-		if !retryKafka(ctx, logger, "commit notification click", func() error {
+		if !retryKafka(ctx, logger, metrics.Clicks.WithLabelValues("notification_error"), "commit notification click", func() error {
 			return consumer.Commit(ctx, message)
 		}) {
 			return
@@ -177,12 +201,13 @@ func consumeNotificationClicks(ctx context.Context, consumer *events.Consumer, d
 	}
 }
 
-func retryKafka(ctx context.Context, logger *slog.Logger, failure string, operation func() error) bool {
+func retryKafka(ctx context.Context, logger *slog.Logger, failures prometheus.Counter, failure string, operation func() error) bool {
 	for ctx.Err() == nil {
 		err := operation()
 		if err == nil {
 			return true
 		}
+		failures.Inc()
 		logger.Error(failure, "error", err)
 		oteltrace.SpanFromContext(ctx).RecordError(err)
 		if !waitForRetry(ctx, time.Second) {
@@ -201,4 +226,15 @@ func waitForRetry(ctx context.Context, delay time.Duration) bool {
 	case <-timer.C:
 		return true
 	}
+}
+
+func decodeClick(data []byte, event *model.ClickEvent) error {
+	if err := json.Unmarshal(data, event); err != nil {
+		return err
+	}
+	if event.SchemaVersion != 1 || uuid.Validate(event.EventID) != nil || uuid.Validate(event.TenantID) != nil ||
+		uuid.Validate(event.LinkID) != nil || event.OccurredAt.IsZero() || len(event.VisitorID) != 32 {
+		return errors.New("invalid click schema or fields")
+	}
+	return nil
 }

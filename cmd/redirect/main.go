@@ -20,27 +20,31 @@ import (
 	"github.com/adilbains/uzip/internal/observability"
 	"github.com/adilbains/uzip/internal/store"
 	"github.com/google/uuid"
-	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
 )
 
 type redirector struct {
-	db      *store.Postgres
-	cache   *store.Cache
-	clicks  chan model.ClickEvent
-	metrics *httpx.Metrics
+	db         *store.Postgres
+	cache      *store.Cache
+	clicks     chan model.ClickEvent
+	metrics    *httpx.Metrics
+	trustProxy bool
 }
 
 func main() {
-	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil)).With("service", "redirect")
+	slog.SetDefault(logger)
 	cfg := config.Load("8081")
 	shutdownTracing, err := observability.Setup(context.Background(), "redirect")
 	if err != nil {
 		logger.Error("tracing", "error", err)
 		os.Exit(1)
 	}
-	defer shutdownTracing(context.Background())
+	defer observability.Shutdown(shutdownTracing, logger)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	db, err := store.OpenPostgres(ctx, cfg.PostgresURL)
@@ -55,8 +59,9 @@ func main() {
 		os.Exit(1)
 	}
 	defer cache.Close()
-	metrics := &httpx.Metrics{}
-	app := &redirector{db: db, cache: cache, clicks: make(chan model.ClickEvent, 1024), metrics: metrics}
+	metrics := httpx.NewMetrics()
+	app := &redirector{db: db, cache: cache, clicks: make(chan model.ClickEvent, 1024), metrics: metrics, trustProxy: cfg.TrustProxy}
+	metrics.TrackRedirect(func() float64 { return float64(len(app.clicks)) })
 	var publish func(context.Context, model.ClickEvent) error
 	if cfg.RenderDemo {
 		enricher, err := enrichment.Open("")
@@ -74,7 +79,7 @@ func main() {
 		publisher := events.NewPublisher(events.Config{
 			Brokers: cfg.KafkaBrokers, Topic: cfg.KafkaTopic, IAM: cfg.KafkaIAM, Region: cfg.AWSRegion, Async: true,
 			OnDeliveryError: func(count int, err error) {
-				metrics.AddErrors(uint64(count))
+				metrics.Clicks.WithLabelValues("delivery_error").Add(float64(count))
 				logger.Warn("click delivery failed", "count", count, "error", err)
 			},
 		})
@@ -86,10 +91,10 @@ func main() {
 	drained := make(chan struct{})
 	go app.publishClicks(clickContext, drained, publish, logger)
 	mux := http.NewServeMux()
-	httpx.Health(mux, func() error { return db.Ping(context.Background()) })
+	httpx.Health(mux, db.Ping)
 	mux.Handle("GET /metrics", metrics.Handler())
 	mux.HandleFunc("GET /{alias}", app.redirect)
-	root := otelhttp.NewHandler(metrics.Middleware(httpx.Recover(logger, httpx.Log(logger, mux))), "redirect")
+	root := metrics.Instrument(logger, mux)
 	if err := httpx.Serve(cfg.Addr(), root, cfg.ShutdownTimeout, logger); err != nil {
 		logger.Error("server", "error", err)
 		os.Exit(1)
@@ -107,16 +112,25 @@ func main() {
 
 func (a *redirector) redirect(w http.ResponseWriter, r *http.Request) {
 	alias := strings.ToLower(r.PathValue("alias"))
-	delay, rateErr := a.cache.RateLimit(r.Context(), "redirect:"+clientIP(r), 300, time.Minute)
+	cacheCtx, cancel := context.WithTimeout(r.Context(), 150*time.Millisecond)
+	defer cancel()
+	delay, rateErr := a.cache.RateLimit(cacheCtx, "redirect:"+a.clientIP(r), 300, time.Minute)
 	if rateErr == nil && httpx.RateLimited(w, delay) {
 		return
 	}
-	link, found, err := a.cache.GetLink(r.Context(), alias)
-	if err != nil {
-		found = false
+	link, found, err := a.cache.GetLink(cacheCtx, alias)
+	switch {
+	case err != nil:
+		a.metrics.Cache.WithLabelValues("error").Inc()
+	case found:
+		a.metrics.Cache.WithLabelValues("hit").Inc()
+	default:
+		a.metrics.Cache.WithLabelValues("miss").Inc()
 	}
 	if !found {
-		link, err = a.db.ResolveAlias(r.Context(), alias)
+		ctx, span := otel.Tracer("uzip/redirect").Start(r.Context(), "postgres resolve alias")
+		link, err = a.db.ResolveAlias(ctx, alias)
+		span.End()
 		if errors.Is(err, store.ErrNotFound) {
 			http.NotFound(w, r)
 			return
@@ -125,7 +139,9 @@ func (a *redirector) redirect(w http.ResponseWriter, r *http.Request) {
 			httpx.Error(w, 503, "resolution_failed", "link resolution unavailable")
 			return
 		}
-		_ = a.cache.CacheResolvedLink(r.Context(), link)
+		if err := cacheCtx.Err(); err == nil {
+			_ = a.cache.CacheResolvedLink(cacheCtx, link)
+		}
 	}
 	if !link.Active(time.Now()) {
 		httpx.Error(w, http.StatusGone, "link_inactive", "link is expired or archived")
@@ -147,13 +163,14 @@ func (a *redirector) recordClick(r *http.Request, link model.Link) {
 	otel.GetTextMapPropagator().Inject(r.Context(), carrier)
 	event := model.ClickEvent{
 		SchemaVersion: 1, EventID: uuid.NewString(), OccurredAt: time.Now().UTC(), TenantID: link.TenantID,
-		LinkID: link.ID, Alias: link.Alias, VisitorID: visitorID(r), IPAddress: clientIP(r),
+		LinkID: link.ID, Alias: link.Alias, VisitorID: a.visitorID(r), IPAddress: a.clientIP(r),
 		UserAgent: r.UserAgent(), Referrer: r.Referer(), TraceParent: carrier.Get("traceparent"),
 	}
 	select {
 	case a.clicks <- event:
+		a.metrics.Clicks.WithLabelValues("queued").Inc()
 	default:
-		a.metrics.Error()
+		a.metrics.Clicks.WithLabelValues("dropped").Inc()
 	}
 }
 
@@ -163,19 +180,33 @@ func (a *redirector) publishClicks(ctx context.Context, drained chan<- struct{},
 		if ctx.Err() != nil {
 			return
 		}
-		eventContext, cancel := context.WithTimeout(ctx, 750*time.Millisecond)
+		parent := otel.GetTextMapPropagator().Extract(ctx, propagation.MapCarrier{"traceparent": event.TraceParent})
+		eventContext, cancel := context.WithTimeout(parent, 750*time.Millisecond)
+		eventContext, span := otel.Tracer("uzip/redirect").Start(eventContext, "publish click", trace.WithSpanKind(trace.SpanKindProducer))
+		carrier := propagation.MapCarrier{}
+		otel.GetTextMapPropagator().Inject(eventContext, carrier)
+		event.TraceParent = carrier.Get("traceparent")
 		err := publish(eventContext, event)
+		if err != nil {
+			span.SetStatus(codes.Error, "publish failed")
+		}
+		span.End()
 		cancel()
 		if err != nil {
-			a.metrics.Error()
+			a.metrics.Clicks.WithLabelValues("publish_error").Inc()
 			logger.Warn("could not queue click for delivery", "event_id", event.EventID, "error", err)
 		}
 	}
 }
 
-func clientIP(r *http.Request) string {
-	if forwarded := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-For"), ",")[0]); forwarded != "" {
-		return forwarded
+func (a *redirector) clientIP(r *http.Request) string {
+	// Only trust the entry added by the directly connected reverse proxy.
+	if a.trustProxy {
+		forwarded := strings.Join(r.Header.Values("X-Forwarded-For"), ",")
+		last := strings.TrimSpace(forwarded[strings.LastIndexByte(forwarded, ',')+1:])
+		if ip := net.ParseIP(last); ip != nil {
+			return ip.String()
+		}
 	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err == nil {
@@ -184,7 +215,7 @@ func clientIP(r *http.Request) string {
 	return r.RemoteAddr
 }
 
-func visitorID(r *http.Request) string {
-	sum := sha256.Sum256([]byte(clientIP(r) + "|" + r.UserAgent() + "|" + time.Now().UTC().Format("2006-01-02")))
+func (a *redirector) visitorID(r *http.Request) string {
+	sum := sha256.Sum256([]byte(a.clientIP(r) + "|" + r.UserAgent() + "|" + time.Now().UTC().Format("2006-01-02")))
 	return hex.EncodeToString(sum[:16])
 }

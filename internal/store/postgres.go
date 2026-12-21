@@ -60,6 +60,9 @@ func (p *Postgres) CreateLink(ctx context.Context, principal model.Principal, in
 			return link, err
 		}
 	}
+	if err = audit(ctx, tx, principal, "created", "link", link.ID, link.Alias); err != nil {
+		return model.Link{}, err
+	}
 	return link, tx.Commit(ctx)
 }
 
@@ -125,18 +128,26 @@ func (p *Postgres) ResolveAlias(ctx context.Context, alias string) (model.Link, 
 	return link, err
 }
 
-func (p *Postgres) ArchiveLink(ctx context.Context, tenantID, id string) (model.Link, error) {
+func (p *Postgres) ArchiveLink(ctx context.Context, principal model.Principal, id string) (model.Link, error) {
+	tenantID := principal.TenantID
 	tx, err := p.tenantTx(ctx, tenantID)
 	if err != nil {
 		return model.Link{}, err
 	}
 	defer tx.Rollback(ctx)
 	link, err := scanLink(tx.QueryRow(ctx, `
-		UPDATE links SET archived_at=COALESCE(archived_at, now()),
-			updated_at=CASE WHEN archived_at IS NULL THEN now() ELSE updated_at END
-		WHERE tenant_id=$1 AND id=$2
+		UPDATE links SET archived_at=now(),updated_at=greatest(clock_timestamp(),updated_at+interval '1 microsecond')
+		WHERE tenant_id=$1 AND id=$2 AND archived_at IS NULL
 		RETURNING id, tenant_id, alias, destination, redirect_type, expires_at, archived_at, created_at, updated_at`,
 		tenantID, id))
+	if errors.Is(err, ErrNotFound) {
+		// Retrying a saved archive should repopulate Redis without a second audit entry.
+		return scanLink(tx.QueryRow(ctx, `SELECT id,tenant_id,alias,destination,redirect_type,expires_at,archived_at,created_at,updated_at
+			FROM links WHERE tenant_id=$1 AND id=$2 AND archived_at IS NOT NULL`, tenantID, id))
+	}
+	if err == nil {
+		err = audit(ctx, tx, principal, "archived", "link", id, link.Alias)
+	}
 	if err != nil {
 		return model.Link{}, err
 	}
@@ -146,7 +157,8 @@ func (p *Postgres) ArchiveLink(ctx context.Context, tenantID, id string) (model.
 	return link, tx.Commit(ctx)
 }
 
-func (p *Postgres) CreateAPIKey(ctx context.Context, tenantID, name, prefix string, hash []byte) (model.APIKey, error) {
+func (p *Postgres) CreateAPIKey(ctx context.Context, principal model.Principal, name, prefix string, hash []byte) (model.APIKey, error) {
+	tenantID := principal.TenantID
 	key := model.APIKey{ID: uuid.NewString(), TenantID: tenantID, Name: name, Prefix: prefix}
 	tx, err := p.tenantTx(ctx, tenantID)
 	if err != nil {
@@ -155,6 +167,9 @@ func (p *Postgres) CreateAPIKey(ctx context.Context, tenantID, name, prefix stri
 	defer tx.Rollback(ctx)
 	err = tx.QueryRow(ctx, `INSERT INTO api_keys (id,tenant_id,name,key_prefix,key_hash) VALUES ($1,$2,$3,$4,$5) RETURNING created_at`,
 		key.ID, key.TenantID, key.Name, key.Prefix, hash).Scan(&key.CreatedAt)
+	if err == nil {
+		err = audit(ctx, tx, principal, "created", "api_key", key.ID, key.Prefix)
+	}
 	if err == nil {
 		err = tx.Commit(ctx)
 	}
@@ -208,18 +223,23 @@ func (p *Postgres) ListAPIKeys(ctx context.Context, tenantID string) ([]model.AP
 	return keys, tx.Commit(ctx)
 }
 
-func (p *Postgres) RevokeAPIKey(ctx context.Context, tenantID, id string) error {
+func (p *Postgres) RevokeAPIKey(ctx context.Context, principal model.Principal, id string) error {
+	tenantID := principal.TenantID
 	tx, err := p.tenantTx(ctx, tenantID)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	tag, err := tx.Exec(ctx, `UPDATE api_keys SET revoked_at=now() WHERE tenant_id=$1 AND id=$2 AND revoked_at IS NULL`, tenantID, id)
+	var prefix string
+	err = tx.QueryRow(ctx, `UPDATE api_keys SET revoked_at=now() WHERE tenant_id=$1 AND id=$2 AND revoked_at IS NULL RETURNING key_prefix`, tenantID, id).Scan(&prefix)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotFound
+	}
 	if err != nil {
 		return err
 	}
-	if tag.RowsAffected() == 0 {
-		return ErrNotFound
+	if err = audit(ctx, tx, principal, "revoked", "api_key", id, prefix); err != nil {
+		return err
 	}
 	return tx.Commit(ctx)
 }

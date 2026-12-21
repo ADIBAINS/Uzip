@@ -1,0 +1,59 @@
+groups:
+  - name: uzip
+    rules:
+      - record: uzip:requests_per_second:rate5m
+        expr: sum by (namespace, service) (rate(uzip_http_requests_total[5m]))
+      - record: uzip:http_p95_seconds:rate5m
+        expr: histogram_quantile(0.95, sum by (namespace, service, le) (rate(uzip_http_request_duration_seconds_bucket[5m])))
+      - record: uzip:http_5xx_ratio:rate5m
+        expr: |
+          (sum by (namespace, service) (rate(uzip_http_requests_total{status=~"5.."}[5m]))
+            or 0 * uzip:requests_per_second:rate5m)
+          / clamp_min(uzip:requests_per_second:rate5m, 0.000001)
+      - alert: UzipServiceUnavailable
+        expr: max by (namespace, service) (up{job="uzip"}) == 0
+        for: 2m
+        labels: { severity: critical }
+        annotations:
+          summary: "All {{ $labels.service }} scrape targets are down"
+          description: "Check the service endpoints, readiness and network policy."
+      - alert: UzipMissingServices
+        expr: count by (namespace) (count by (namespace, service) (up{job="uzip"})) < 4 or absent(up{job="uzip"})
+        for: 3m
+        labels: { severity: warning }
+        annotations:
+          summary: "Fewer than four Uzip services discovered"
+      - alert: UzipHighErrorRate
+        expr: uzip:http_5xx_ratio:rate5m > 0.01 and uzip:requests_per_second:rate5m > 0.1
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $labels.service }} is returning more than 1% server errors"
+      - alert: UzipRedirectLatency
+        expr: uzip:http_p95_seconds:rate5m{service="redirect"} > 0.05 and uzip:requests_per_second:rate5m > 0.1
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "Redirect p95 exceeds 50 ms"
+      - alert: UzipClickLoss
+        expr: sum by (namespace, service) (increase(uzip_click_events_total{outcome=~"dropped|delivery_error|publish_error"}[5m])) > 0
+        labels: { severity: critical }
+        annotations:
+          summary: "Clicks failed to reach the event stream"
+      - alert: UzipDeadLetters
+        expr: sum by (namespace, service) (increase(uzip_click_events_total{outcome="dlq"}[5m])) > 0
+        labels: { severity: warning }
+        annotations:
+          summary: "Click events routed to the dead letter topic"
+      - alert: UzipProcessorErrors
+        expr: sum by (namespace, service) (increase(uzip_click_events_total{outcome=~"fetch_error|commit_error|dlq_error|notification_error"}[5m])) > 0
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "Click processor is retrying failed operations"
+      - alert: UzipClickDelay
+        expr: histogram_quantile(0.95, sum by (namespace, le) (rate(uzip_click_age_seconds_bucket[5m]))) > 30
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "Click ingestion p95 exceeds 30 seconds"

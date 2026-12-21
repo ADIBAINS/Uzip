@@ -9,8 +9,12 @@ type Claims = {
   "custom:role"?: string;
 };
 
-type AuthState = {
+type Runtime = { demo: boolean; redirectURL: string };
+
+type AuthState = Runtime & {
   ready: boolean;
+  admin: boolean;
+  busy: boolean;
   authenticated: boolean;
   claims?: Claims;
   error: string;
@@ -19,7 +23,7 @@ type AuthState = {
 };
 
 const AuthContext = createContext<AuthState | null>(null);
-const DEV_AUTH = process.env.NEXT_PUBLIC_DEV_AUTH !== "false";
+
 
 async function sessionAction(action: "login" | "logout") {
   const response = await fetch(`/api/session/${action}`, { method: "POST", signal: AbortSignal.timeout(10000) });
@@ -28,8 +32,9 @@ async function sessionAction(action: "login" | "logout") {
   window.location.assign(result.url);
 }
 
-export function AuthProvider({ children }: { children: React.ReactNode }) {
+export function AuthProvider({ children, demo, redirectURL }: Runtime & { children: React.ReactNode }) {
   const [ready, setReady] = useState(false);
+  const [busy, setBusy] = useState(false);
   const [claims, setClaims] = useState<Claims>();
   const [error, setError] = useState("");
 
@@ -61,30 +66,26 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
-  async function login() {
+  async function act(action: "login" | "logout") {
+    setBusy(true);
     setError("");
-    try { await sessionAction("login"); }
-    catch (reason) { setError(reason instanceof Error ? reason.message : "Sign-in failed."); }
+    try { await sessionAction(action); }
+    catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Session unavailable.");
+      setBusy(false);
+    }
   }
 
-  async function logout() {
-    setError("");
-    try { await sessionAction("logout"); }
-    catch (reason) { setError(reason instanceof Error ? reason.message : "Sign-out failed."); }
-  }
-
-  return <AuthContext.Provider value={{ ready, authenticated: Boolean(claims), claims, error, login, logout }}>{children}</AuthContext.Provider>;
+  const role = claims?.["custom:role"];
+  const admin = role === "admin" || role === "owner";
+  return <AuthContext.Provider value={{
+    demo, redirectURL, ready, busy, admin, authenticated: Boolean(claims), claims, error,
+    login: () => act("login"), logout: () => act("logout"),
+  }}>{children}</AuthContext.Provider>;
 }
 
 export function useAuth() {
   const value = useContext(AuthContext);
   if (!value) throw new Error("useAuth must be used inside AuthProvider");
   return value;
-}
-
-export function AuthGuard({ children }: { children: React.ReactNode }) {
-  const auth = useAuth();
-  if (!auth.ready) return <p className="empty">Loading session…</p>;
-  if (!auth.authenticated) return <section className="panel auth-panel"><p className="eyebrow">Secure workspace</p><h2>Sign in required</h2><p>{DEV_AUTH ? "Enter the demo workspace to continue." : "Use your organization account to continue."}</p><button onClick={auth.login}>{DEV_AUTH ? "Enter demo workspace" : "Sign in with Cognito"}</button></section>;
-  return children;
 }

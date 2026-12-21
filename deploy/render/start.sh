@@ -34,9 +34,9 @@ trap stop EXIT
 trap 'exit 0' TERM INT
 
 BIND_HOST=127.0.0.1 PORT=8080 control-api & pids+=("$!")
-BIND_HOST=127.0.0.1 PORT=8081 redirect & pids+=("$!")
+BIND_HOST=127.0.0.1 PORT=8081 TRUST_PROXY=true redirect & pids+=("$!")
 BIND_HOST=127.0.0.1 PORT=8083 analytics-api & pids+=("$!")
-node node_modules/next/dist/bin/next start --hostname 127.0.0.1 --port 3000 & pids+=("$!")
+HOSTNAME=127.0.0.1 PORT=3000 node server.js & pids+=("$!")
 render-gateway & pids+=("$!")
 
 status=1

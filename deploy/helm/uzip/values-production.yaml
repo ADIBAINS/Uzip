@@ -1,12 +1,13 @@
 global:
   environment: production
-  imageTag: REPLACE_BY_RELEASE_PIPELINE
+  imageTag: ""
+  requireDigests: true
 
 clickhouse:
   enabled: false
 
 geoip:
-  enabled: true
+  enabled: false
 
 externalSecrets:
   remoteSecretName: uzip/production/application

@@ -1,31 +1,29 @@
-FROM golang:1.26-alpine AS backend
+# syntax=docker/dockerfile:1
+FROM golang:1.26.12-alpine@sha256:4d2cf55d41880773be5cf6ad35fbdd53d3555d44e476a7892594482eac973bbe AS backend
 WORKDIR /src
 COPY go.mod go.sum ./
-RUN go mod download
+RUN go mod download && go mod verify
 COPY cmd ./cmd
 COPY internal ./internal
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/ \
+RUN --mount=type=cache,target=/root/.cache/go-build CGO_ENABLED=0 go build -mod=readonly -buildvcs=false -trimpath -ldflags="-s -w" -o /out/ \
     ./cmd/control-api ./cmd/redirect ./cmd/analytics-api ./cmd/render-gateway
 
-FROM node:22-alpine AS dashboard
+FROM node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f AS dashboard
 WORKDIR /app
 COPY web/package.json web/package-lock.json ./
-RUN npm ci
+RUN --mount=type=cache,target=/root/.npm npm ci --no-fund --no-audit
 COPY web/ ./
-ENV NEXT_PUBLIC_CONTROL_API="" \
-    NEXT_PUBLIC_ANALYTICS_API="" \
-    NEXT_PUBLIC_REDIRECT_URL="/s" \
-    NEXT_PUBLIC_DEV_AUTH=true \
-    NEXT_TELEMETRY_DISABLED=1
-RUN npm run build
+ENV NEXT_TELEMETRY_DISABLED=1
+RUN --mount=type=cache,target=/app/.next/cache npm run build
 
-FROM node:22-alpine
+FROM node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f
 RUN apk add --no-cache bash tini
 WORKDIR /app
 COPY --from=backend /out/ /usr/local/bin/
-COPY --from=dashboard --chown=node:node /app/ ./
+COPY --from=dashboard /app/.next/standalone ./
+COPY --from=dashboard /app/.next/static ./.next/static
 COPY migrations/postgres/001_initial.sql migrations/postgres/004_link_notifications.sql \
-    migrations/postgres/005_api_key_auth.sql deploy/render/schema.sql /migrations/
+    migrations/postgres/005_api_key_auth.sql migrations/postgres/006_activity.sql deploy/render/schema.sql /migrations/
 COPY deploy/render/start.sh /usr/local/bin/uzip-start
 ENV NODE_ENV=production \
     NEXT_TELEMETRY_DISABLED=1 \

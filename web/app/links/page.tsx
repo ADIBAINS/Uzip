@@ -1,136 +1,190 @@
 "use client";
 
-import { FormEvent, useEffect, useState } from "react";
+import Link from "next/link";
+import { FormEvent, useEffect, useRef, useState } from "react";
+import { useSearchParams, useRouter } from "next/navigation";
+import { QRCodeSVG } from "qrcode.react";
+import { Archive, ChartNoAxesColumn, Check, Copy, Download, Link2, Pencil, Plus, QrCode, Search, X } from "lucide-react";
 import { graphql } from "../api";
-import { AuthGuard, useAuth } from "../auth";
+import { useAuth } from "../auth";
+import { useQuery } from "../query";
 
-type LinkRecord = { id: string; alias: string; destination: string; created_at: string; archived_at?: string };
-const REDIRECT_URL = process.env.NEXT_PUBLIC_REDIRECT_URL ?? "http://localhost:8081";
+type Record = {
+  id: string; alias: string; destination: string; redirect_type: number;
+  updated_at: string; created_at: string; archived_at?: string; expires_at?: string;
+};
+const pageSize = 20;
 
-export default function Links() {
-  return <AuthGuard><LinksDashboard /></AuthGuard>;
+function localTime(value?: string) {
+  if (!value) return "";
+  const date = new Date(value);
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 }
 
-function LinksDashboard() {
-  const { claims } = useAuth();
-  const role = claims?.["custom:role"];
-  const canArchive = process.env.NEXT_PUBLIC_DEV_AUTH !== "false" || role === "owner" || role === "admin";
-  const [links, setLinks] = useState<LinkRecord[]>([]);
-  const [destination, setDestination] = useState("");
-  const [alias, setAlias] = useState("");
-  const [expiry, setExpiry] = useState("");
-  const [error, setError] = useState("");
-  const [loading, setLoading] = useState(true);
-  const [submitting, setSubmitting] = useState(false);
-  const [copied, setCopied] = useState("");
-  const [offset, setOffset] = useState(0);
-  const [searchInput, setSearchInput] = useState("");
-  const [search, setSearch] = useState("");
-  const [refresh, setRefresh] = useState(0);
-  const [listError, setListError] = useState("");
-  const [archiving, setArchiving] = useState("");
-
+function Dialog({ title, close, children }: { title: string; close: () => void; children: React.ReactNode }) {
+  const el = useRef<HTMLDialogElement>(null);
   useEffect(() => {
-    const controller = new AbortController();
-    setLoading(true);
-    setListError("");
-    graphql<{ links: LinkRecord[] }>(`
-      query FindLinks($query: String, $offset: Int!) {
-        links(query: $query, offset: $offset) { id alias destination created_at archived_at }
+    const dialog = el.current!;
+    dialog.showModal();
+    return () => dialog.close();
+  }, []);
+  return <dialog ref={el} onCancel={event => { event.preventDefault(); close(); }} aria-labelledby="dialog-title">
+    <div className="section-title"><h2 id="dialog-title">{title}</h2><button className="icon" aria-label="Close" onClick={close}><X/></button></div>
+    {children}
+  </dialog>;
+}
+
+function Editor({ link, close, saved }: { link?: Record; close: () => void; saved: (message: string) => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const fields = new FormData(event.currentTarget);
+    setBusy(true); setError("");
+    try {
+      const expiry = String(fields.get("expires_at"));
+      const input = {
+        destination: String(fields.get("destination")).trim(),
+        redirect_type: Number(fields.get("redirect_type")),
+        expires_at: expiry ? expiry === localTime(link?.expires_at) ? link?.expires_at : new Date(expiry).toISOString() : null,
+      };
+      if (link) {
+        await graphql("mutation Edit($id: ID!, $input: UpdateLinkInput!) { updateLink(id: $id, input: $input) { id } }",
+          { id: link.id, input: { ...input, updated_at: link.updated_at } });
+        saved(`Updated /${link.alias}`);
+      } else {
+        const result = await graphql<{ createLink: { short_url: string } }>(
+          "mutation Create($input: CreateLinkInput!) { createLink(input: $input) { short_url } }",
+          { input: { ...input, alias: String(fields.get("alias")).trim() } });
+        saved(`Created ${result.createLink.short_url}`);
       }
-    `, { query: search, offset }, controller.signal)
-      .then(result => { if (!controller.signal.aborted) setLinks(result.links); })
-      .catch(reason => {
-        if (!controller.signal.aborted) setListError(reason instanceof Error ? reason.message : "Could not load links");
-      })
-      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
-    return () => controller.abort();
-  }, [offset, search, refresh]);
-
-  async function submit(event: FormEvent) {
-    event.preventDefault(); setError(""); setSubmitting(true);
-    try {
-      await graphql(`
-        mutation CreateLink($input: CreateLinkInput!) { createLink(input: $input) { short_url } }
-      `, { input: { destination, alias, expires_at: expiry ? new Date(expiry).toISOString() : undefined } });
-      setDestination("");
-      setAlias("");
-      setExpiry("");
-      setSearchInput("");
-      setSearch("");
-      setOffset(0);
-      setRefresh(value => value + 1);
-    } catch (reason) { setError(reason instanceof Error ? reason.message : "Could not create link"); }
-    finally { setSubmitting(false); }
+    } catch (reason) { setError(reason instanceof Error ? reason.message : "Could not save link."); }
+    finally { setBusy(false); }
   }
-  async function copy(value: string) {
-    try { await navigator.clipboard.writeText(value); }
-    catch { setListError("Copy failed. Select and copy the short URL manually."); return; }
-    setCopied(value); window.setTimeout(() => setCopied(""), 1600);
-  }
+  return <Dialog title={link ? `Edit /${link.alias}` : "Create a short link"} close={() => { if (!busy) close(); }}>
+    <form className="editor" onSubmit={submit}>
+      <label>Destination URL<input autoFocus type="url" required maxLength={8192} name="destination" placeholder="https://example.com/launch" defaultValue={link?.destination}/></label>
+      {!link && <label>Custom alias<input name="alias" pattern="(?:[a-zA-Z0-9_]|-){3,64}" maxLength={64}
+        title="3–64 letters, numbers, hyphens or underscores" placeholder="Leave blank to generate one"/></label>}
+      <label>Redirect type<select name="redirect_type" defaultValue={link?.redirect_type ?? 302}>
+        <option value={302}>302 · Temporary</option><option value={301}>301 · Permanent</option>
+      </select></label>
+      <label>Expires at<input type="datetime-local" name="expires_at" defaultValue={localTime(link?.expires_at)}/>
+        <small>Local time. Leave blank for no expiry.</small>
+      </label>
+      {error && <p role="alert" className="error">{error}</p>}
+      <div className="actions"><button disabled={busy}>{busy ? "Saving…" : link ? "Save changes" : "Create link"}</button>
+        <button className="secondary" type="button" disabled={busy} onClick={close}>Cancel</button></div>
+    </form>
+  </Dialog>;
+}
 
-  async function archive(link: LinkRecord) {
-    if (!window.confirm(`Archive “${link.alias}”? Its short URL will stop redirecting.`)) return;
-    setArchiving(link.id);
-    setListError("");
-    try {
-      await graphql("mutation ArchiveLink($id: ID!) { archiveLink(id: $id) }", { id: link.id });
-      setRefresh(value => value + 1);
-    } catch (reason) {
-      setListError(reason instanceof Error ? reason.message : "Could not archive link");
-    } finally {
-      setArchiving("");
+function Code({ url, close }: { url: string; close: () => void }) {
+  const svg = useRef<SVGSVGElement>(null);
+  function download() {
+    const blob = new Blob([new XMLSerializer().serializeToString(svg.current!)], { type: "image/svg+xml" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `${url.split("/").at(-1)}.svg`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
+  return <Dialog title="Share QR code" close={close}>
+    <div className="qr">
+      <QRCodeSVG ref={svg} value={url} marginSize={4} size={256} level="M" title={url}/>
+      <strong>{url}</strong>
+      <button onClick={download}><Download/>Download SVG</button>
+    </div>
+  </Dialog>;
+}
+
+export default function Links() {
+  const { admin, redirectURL } = useAuth();
+  const router = useRouter();
+  const params = useSearchParams();
+  const [editor, setEditor] = useState<Record | "create" | null>(params.has("create") ? "create" : null);
+  const [qr, setQR] = useState("");
+  const [search, setSearch] = useState("");
+  const [term, setTerm] = useState("");
+  const [offset, setOffset] = useState(0);
+  const [copied, setCopied] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [failure, setFailure] = useState("");
+  const { data, error, refresh, loading } = useQuery<{ links: Record[] }>(`
+    query Find($query: String, $offset: Int!, $limit: Int!) {
+      links(query: $query, offset: $offset, limit: $limit) {
+        id alias destination redirect_type expires_at archived_at created_at updated_at
+      }
     }
+  `, { query: term, offset, limit: pageSize + 1 });
+  function closeEditor() {
+    setEditor(null);
+    if (params.has("create")) router.replace("/links");
+    refresh();
   }
-
-  return (
-    <>
-      <header className="page-header"><div><p className="eyebrow">Link management</p><h1>Your links</h1><p className="lede">Create, share and inspect every short URL in this workspace.</p></div></header>
-      <section className="panel">
-        <h2>Create a short link</h2>
-        <form className="link-create" onSubmit={submit}>
-          <label>Destination URL<input type="url" placeholder="https://example.com/launch" value={destination} onChange={e => setDestination(e.target.value)} required /></label>
-          <label><span>Custom alias <small>optional</small></span><input pattern="(?:[a-zA-Z0-9_]|-){3,64}" maxLength={64} title="3–64 letters, numbers, hyphens or underscores" placeholder="launch" value={alias} onChange={e => setAlias(e.target.value)} /></label>
-          <label><span>Expires <small>optional</small></span><input type="datetime-local" value={expiry} onChange={event => setExpiry(event.target.value)} /></label>
-          <button disabled={submitting}>{submitting ? "Creating…" : "Create link"}</button>
-        </form>
-        {error && <p className="error" role="alert">{error}</p>}
-      </section>
-      <section className="panel">
-        <h2>All links</h2>
-        <form className="link-search" onSubmit={event => {
-          event.preventDefault();
-          setOffset(0);
-          setSearch(searchInput.trim());
-          setRefresh(value => value + 1);
-        }}>
-          <label>Search links<input type="search" placeholder="Alias or destination URL" value={searchInput} onChange={event => setSearchInput(event.target.value)} /></label>
-          <button>Search</button>
-        </form>
-        {listError && <p className="error" role="alert">{listError}</p>}
-        {loading ? <div className="skeleton-list"><i/><i/><i/></div> : links.length === 0 ? (
-          <p className="empty">{search ? "No links match your search." : "No links on this page."}</p>
-        ) : (
-          <div className="list">{links.map(link => {
-            const shortURL = new URL(`${REDIRECT_URL}/${link.alias}`, window.location.origin).href;
-            return <article key={link.id}>
-              <div className="link-details">
-                {link.archived_at ? <strong>{shortURL}</strong> : <a href={shortURL} target="_blank" rel="noreferrer">{shortURL}</a>}
-                <p title={link.destination}>{link.destination}</p>
-              </div>
-              <div className="row-actions">
-                <small>{new Date(link.created_at).toLocaleDateString()}</small>
-                {link.archived_at ? <span>Archived</span> : <>
-                  <button className="secondary-button" onClick={() => copy(shortURL)}>{copied === shortURL ? "Copied" : "Copy"}</button>
-                  {canArchive && <button className="secondary-button" disabled={Boolean(archiving)} onClick={() => archive(link)}>{archiving === link.id ? "Archiving…" : "Archive"}</button>}
-                </>}
-              </div>
-            </article>;
-          })}</div>
-        )}
-        <div className="pagination"><button className="secondary-button" disabled={loading || offset === 0} onClick={() => setOffset(v => Math.max(0, v - 20))}>Previous</button><span>Page {offset / 20 + 1}</span><button className="secondary-button" disabled={loading || Boolean(listError) || links.length < 20} onClick={() => setOffset(v => v + 20)}>Next</button></div>
-        <p role="status" aria-live="polite">{copied ? "Short URL copied to clipboard." : ""}</p>
-      </section>
-    </>
-  );
+  async function copy(url: string) {
+    try { await navigator.clipboard.writeText(url); }
+    catch { setFailure("Select the URL to copy it manually."); return; }
+    setCopied(url);
+    setTimeout(() => setCopied(value => value === url ? "" : value), 1600);
+  }
+  async function archive(link: Record) {
+    if (!window.confirm(`Archive “${link.alias}”? Its short URL will stop redirecting.`)) return;
+    setBusy(true); setFailure(""); setNotice("");
+    try {
+      await graphql("mutation Archive($id: ID!) { archiveLink(id: $id) }", { id: link.id });
+      setNotice(`Archived /${link.alias}`);
+    } catch (e) { setFailure(e instanceof Error ? e.message : "Could not archive link."); }
+    finally { setBusy(false); refresh(); }
+  }
+  return <>
+    <header className="page-header"><h1>Links</h1><button onClick={() => setEditor("create")}><Plus/>New link</button></header>
+    {editor && <Editor link={editor === "create" ? undefined : editor} close={closeEditor} saved={message => {
+      setSearch(""); setTerm(""); setOffset(0); setNotice(message); setFailure(""); closeEditor();
+    }}/>}
+    {qr && <Code url={qr} close={() => setQR("")}/>}
+    <section className="panel">
+      <form className="inline" role="search" onSubmit={e => {
+        e.preventDefault(); setOffset(0); setTerm(search.trim()); setNotice(""); refresh();
+      }}>
+        <label className="search"><Search/><input type="search" value={search} onChange={e => setSearch(e.target.value)} placeholder="Search by alias or destination" aria-label="Search links"/></label>
+        <button className="secondary">Search</button>
+      </form>
+      {(failure || error) && <p role="alert" className="error">{failure || error}</p>}
+      <p role="status" className="notice">{copied ? "Short URL copied" : notice}</p>
+      {loading && <p role="status">Loading links…</p>}
+      {data?.links.length === 0 && <p className="empty">{term ? "No matching links. Try a different search." : "Create your first short link to share it here."}</p>}
+      <div className="list">{data?.links.slice(0, pageSize).map(link => {
+        const url = new URL(`${redirectURL.replace(/\/$/, "")}/${link.alias}`, window.location.origin).href;
+        const expired = !!link.expires_at && Date.parse(link.expires_at) <= Date.now();
+        const active = !link.archived_at && !expired;
+        return <article key={link.id}>
+          <div className="entry"><span className="glyph"><Link2/></span>
+            <div className="link-details">
+              {active ? <a href={url} target="_blank" rel="noreferrer">{url}</a> : <strong>{url}</strong>}
+              <p title={link.destination}>{link.destination}</p>
+              <small>{link.archived_at ? "Archived" : expired ? "Expired" : link.expires_at ? `Expires ${new Date(link.expires_at).toLocaleString()}` : "Active"} · {link.redirect_type} · Created {new Date(link.created_at).toLocaleDateString()}</small>
+            </div>
+          </div>
+          <div className="actions">
+            {active && <>
+              <button className="icon" title="Copy short URL" aria-label={`Copy /${link.alias}`} onClick={() => copy(url)}>{copied === url ? <Check/> : <Copy/>}</button>
+              <button className="icon" title="Share QR code" aria-label={`QR code for /${link.alias}`} onClick={() => setQR(url)}><QrCode/></button>
+            </>}
+            <Link className="icon" href={`/analytics?link=${link.id}`} title="View analytics" aria-label={`Analytics for /${link.alias}`}><ChartNoAxesColumn/></Link>
+            {admin && !link.archived_at && <>
+              <button className="icon" title="Edit" aria-label={`Edit /${link.alias}`} onClick={() => setEditor(link)}><Pencil/></button>
+              <button className="icon danger" title="Archive" aria-label={`Archive /${link.alias}`} disabled={busy} onClick={() => archive(link)}><Archive/></button>
+            </>}
+          </div>
+        </article>;
+      })}</div>
+      <div className="pagination">
+        <button className="secondary" disabled={loading || offset === 0} onClick={() => setOffset(offset - pageSize)}>Previous</button>
+        <small>Page {offset / pageSize + 1}</small>
+        <button className="secondary" disabled={!data || data.links.length <= pageSize} onClick={() => setOffset(offset + pageSize)}>Next</button>
+      </div>
+    </section>
+  </>;
 }

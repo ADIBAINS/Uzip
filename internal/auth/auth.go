@@ -78,7 +78,9 @@ func (v *Verifier) Middleware(next http.Handler) http.Handler {
 			httpx.Error(w, http.StatusUnauthorized, "unauthorized", "valid authentication and tenant context are required")
 			return
 		}
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), principalKey, principal)))
+		authenticated := r.WithContext(context.WithValue(r.Context(), principalKey, principal))
+		next.ServeHTTP(w, authenticated)
+		r.Pattern = authenticated.Pattern
 	})
 }
 
@@ -95,6 +97,7 @@ func RateLimit(mux *http.ServeMux, limit func(context.Context, string, int, time
 			handler.ServeHTTP(w, r)
 			return
 		}
+		r.Pattern = pattern
 		key := "user:" + p.TenantID + ":" + p.UserID + ":" + pattern
 		if p.APIKeyID != "" {
 			key = "api-key:" + p.TenantID + ":" + p.APIKeyID + ":" + pattern

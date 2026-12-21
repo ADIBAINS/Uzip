@@ -25,3 +25,25 @@ output "application_domains" {
     analytics = local.analytics_domain
   }
 }
+
+output "uzip_site" {
+  description = "Public deployment configuration for the GitHub environment variable UZIP_SITE."
+  value = {
+    region                 = var.region
+    workload_role_arn      = aws_iam_role.workload.arn
+    secret_reader_role_arn = aws_iam_role.secret_reader.arn
+    cognito_issuer         = "https://cognito-idp.${var.region}.amazonaws.com/${aws_cognito_user_pool.main.id}"
+    cognito_client_id      = aws_cognito_user_pool_client.dashboard.id
+    cognito_domain         = "https://${aws_cognito_user_pool_domain.main.domain}.auth.${var.region}.amazoncognito.com"
+    certificate_arn        = try(aws_acm_certificate_validation.main[0].certificate_arn, null)
+    waf_acl_arn            = try(aws_wafv2_web_acl.main[0].arn, null)
+    otel_endpoint          = var.otel_endpoint
+    prometheus_operator    = var.prometheus_operator
+    domains = {
+      dashboard = local.app_domain
+      api       = local.api_domain
+      redirect  = local.redirect_domain
+      analytics = local.analytics_domain
+    }
+  }
+}

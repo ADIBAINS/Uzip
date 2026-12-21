@@ -1,5 +1,9 @@
-node_modules
-.next
-.env*
-*.tsbuildinfo
-npm-debug.log*
+**
+!app/
+!app/**
+!package.json
+!package-lock.json
+!next.config.mjs
+!next-env.d.ts
+!tsconfig.json
+!tokens.css

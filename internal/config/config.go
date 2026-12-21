@@ -12,6 +12,7 @@ type Config struct {
 	Port             string
 	BindHost         string
 	RenderDemo       bool
+	TrustProxy       bool
 	PostgresURL      string
 	RedisURL         string
 	KafkaBrokers     string
@@ -38,6 +39,7 @@ func Load(defaultPort string) Config {
 	return Config{
 		Port:             env("PORT", defaultPort),
 		BindHost:         os.Getenv("BIND_HOST"),
+		TrustProxy:       envBool("TRUST_PROXY", false),
 		RenderDemo:       envBool("UZIP_RENDER_DEMO", false),
 		PostgresURL:      env("POSTGRES_URL", "postgres://uzip:uzip@localhost:5432/uzip?sslmode=disable"),
 		RedisURL:         env("REDIS_URL", "redis://localhost:6379/0"),
@@ -54,7 +56,7 @@ func Load(defaultPort string) Config {
 		ClickHouseSecure: envBool("CLICKHOUSE_SECURE", false),
 		CognitoIssuer:    os.Getenv("COGNITO_ISSUER"),
 		CognitoAudience:  os.Getenv("COGNITO_AUDIENCE"),
-		DevAuth:          envBool("DEV_AUTH", true),
+		DevAuth:          envBool("DEV_AUTH", false),
 		RedirectBaseURL:  env("REDIRECT_BASE_URL", "http://localhost:8081"),
 		GeoIPDatabase:    os.Getenv("GEOIP_DATABASE"),
 		AllowedOrigins:   env("ALLOWED_ORIGINS", "http://localhost:3000"),

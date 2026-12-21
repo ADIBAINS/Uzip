@@ -1,10 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-cleanup() { docker compose -f tests/integration/compose.yaml down -v; }
+# Every run owns its containers, ports and data, even on a shared runner.
+compose=(docker compose -p "uzip-test-$$" -f tests/integration/compose.yaml)
+cleanup() { "${compose[@]}" down -v; }
 trap cleanup EXIT
-docker compose -f tests/integration/compose.yaml up -d --wait
-export TEST_DATABASE_URL="postgres://uzip_app:change-me-in-production@localhost:55432/uzip?sslmode=disable"
-export TEST_DATABASE_ADMIN_URL="postgres://postgres:postgres@localhost:55432/uzip?sslmode=disable"
-export TEST_REDIS_URL="redis://localhost:56379/0"
-go test -tags=integration ./internal/store -count=1
+"${compose[@]}" up -d --wait --wait-timeout 100
+pg=$("${compose[@]}" port postgres 5432)
+redis=$("${compose[@]}" port redis 6379)
+export TEST_DATABASE_URL="postgres://uzip_app:change-me-in-production@$pg/uzip?sslmode=disable"
+export TEST_DATABASE_ADMIN_URL="postgres://postgres:postgres@$pg/uzip?sslmode=disable"
+export TEST_REDIS_URL="redis://$redis/0"
+go test -race -tags=integration ./internal/store -count=1

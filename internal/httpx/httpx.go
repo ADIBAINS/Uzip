@@ -1,6 +1,7 @@
 package httpx
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -28,7 +29,7 @@ func CORS(origins string, next http.Handler) http.Handler {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Set("Vary", "Origin")
 			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-User-ID, X-Tenant-ID, X-Role, X-Email")
-			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
 		}
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
@@ -78,21 +79,15 @@ func Recover(logger *slog.Logger, next http.Handler) http.Handler {
 	})
 }
 
-func Log(logger *slog.Logger, next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		start := time.Now()
-		next.ServeHTTP(w, r)
-		logger.Info("request", "method", r.Method, "path", r.URL.Path, "duration", time.Since(start))
-	})
-}
-
-func Health(mux *http.ServeMux, ready func() error) {
+func Health(mux *http.ServeMux, ready func(context.Context) error) {
 	mux.HandleFunc("GET /live", func(w http.ResponseWriter, _ *http.Request) {
 		JSON(w, http.StatusOK, map[string]string{"status": "alive"})
 	})
-	mux.HandleFunc("GET /ready", func(w http.ResponseWriter, _ *http.Request) {
-		if err := ready(); err != nil {
-			Error(w, http.StatusServiceUnavailable, "not_ready", err.Error())
+	mux.HandleFunc("GET /ready", func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), 1500*time.Millisecond)
+		defer cancel()
+		if err := ready(ctx); err != nil {
+			Error(w, http.StatusServiceUnavailable, "not_ready", "dependency unavailable")
 			return
 		}
 		JSON(w, http.StatusOK, map[string]string{"status": "ready"})

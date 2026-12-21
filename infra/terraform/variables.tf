@@ -99,3 +99,21 @@ variable "notification_webhook_format" {
     error_message = "Notification webhook format must be webhook or novu."
   }
 }
+
+variable "manage_release_resources" {
+  description = "Only one stack per account/region owns shared ECR repositories, publisher role and the GitHub OIDC provider."
+  type        = bool
+  default     = true
+}
+
+variable "otel_endpoint" {
+  type        = string
+  description = "OTLP/gRPC collector URL reachable from the workload namespace."
+  default     = "http://otel-collector.monitoring.svc:4317"
+}
+
+variable "prometheus_operator" {
+  type        = bool
+  default     = false
+  description = "Create ServiceMonitor and PrometheusRule objects when their CRDs are installed."
+}

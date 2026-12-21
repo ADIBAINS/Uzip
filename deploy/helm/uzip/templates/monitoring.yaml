@@ -1,0 +1,170 @@
+{{- if .Values.monitoring.serviceMonitor }}
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ .Release.Name }}
+  labels:
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    {{- with .Values.monitoring.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  selector:
+    matchLabels: { app.kubernetes.io/instance: {{ .Release.Name }}, uzip.io/metrics: "true" }
+  jobLabel: job
+  targetLabels: [service]
+  endpoints:
+    - { port: http, path: /metrics, interval: 10s, scrapeTimeout: 5s }
+---
+{{- end }}
+{{- if .Values.monitoring.prometheusRule }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ .Release.Name }}
+  labels:
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    {{- with .Values.monitoring.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+{{ .Files.Get "files/rules.yaml" | indent 2 }}
+---
+{{- end }}
+{{- if or .Values.monitoring.bundled .Values.monitoring.serviceMonitor }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-dashboard-json
+  labels: { grafana_dashboard: "1" }
+data:
+  uzip.json: |
+{{ .Files.Get "files/grafana/dashboards/json/uzip.json" | indent 4 }}
+---
+{{- end }}
+{{- if .Values.monitoring.bundled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-monitoring
+data:
+  collector.yaml: |
+{{ .Files.Get "files/collector.yaml" | indent 4 }}
+  rules.yaml: |
+{{ .Files.Get "files/rules.yaml" | indent 4 }}
+  datasources.yaml: |
+{{ .Files.Get "files/grafana/datasources/datasources.yaml" | indent 4 }}
+  provider.yaml: |
+{{ .Files.Get "files/grafana/dashboards/provider.yaml" | indent 4 }}
+  prometheus.yml: |
+    global:
+      scrape_interval: 10s
+      scrape_timeout: 5s
+      evaluation_interval: 15s
+    rule_files: [/etc/uzip/rules.yaml]
+    {{- if .Values.monitoring.alertmanager }}
+    alerting:
+      alertmanagers:
+        - static_configs: [{ targets: [{{ .Values.monitoring.alertmanager | quote }}] }]
+    {{- end }}
+    scrape_configs:
+      - job_name: uzip
+        static_configs:
+          {{- range $name, $svc := .Values.services }}
+          {{- if ne $name "dashboard" }}
+          - targets: ["{{ $.Release.Name }}-{{ $name }}:80"]
+            labels: { service: {{ $name }}, namespace: {{ $.Release.Namespace }} }
+          {{- end }}
+          {{- end }}
+{{- range $name, $port := dict "collector" 13133 "prometheus" 9090 "grafana" 3000 "jaeger" 16686 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $.Release.Name }}-{{ $name }}
+spec:
+  selector: { app.kubernetes.io/instance: {{ $.Release.Name }}, app.kubernetes.io/name: {{ $name }} }
+  ports:
+    - { name: http, port: {{ $port }} }
+    {{- if or (eq $name "collector") (eq $name "jaeger") }}
+    - { name: grpc, port: 4317 }
+    {{- end }}
+    {{- if eq $name "collector" }}
+    - { name: otlp-http, port: 4318 }
+    {{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $.Release.Name }}-{{ $name }}
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app.kubernetes.io/instance: {{ $.Release.Name }}, app.kubernetes.io/name: {{ $name }} }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/instance: {{ $.Release.Name }}, app.kubernetes.io/name: {{ $name }} }
+      annotations:
+        checksum/files: {{ ($.Files.Glob "files/**").AsConfig | sha256sum }}
+        checksum/monitoring: {{ toJson $.Values.monitoring | sha256sum }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext: { runAsUser: 65532, runAsGroup: 65532, runAsNonRoot: true, fsGroup: 65532, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: {{ $name }}
+          image: {{ index $.Values.monitoring (printf "%sImage" $name) }}
+          ports: [{ name: http, containerPort: {{ $port }} }]
+          readinessProbe:
+            httpGet: { path: {{ index (dict "collector" "/" "grafana" "/api/health" "prometheus" "/-/ready" "jaeger" "/") $name }}, port: http }
+            periodSeconds: 5
+            timeoutSeconds: 3
+          securityContext:
+{{ include "uzip.restricted" $ | indent 12 }}
+          resources:
+            requests: { cpu: 30m, memory: 64Mi }
+            limits: { cpu: "1", memory: {{ ternary "256Mi" "512Mi" (eq $name "collector") }} }
+          {{- if eq $name "collector" }}
+          args: ["--config=/etc/uzip/collector.yaml"]
+          env:
+            - { name: JAEGER_ENDPOINT, value: "{{ $.Release.Name }}-jaeger:4317" }
+          {{- else if eq $name "prometheus" }}
+          args: ["--config.file=/etc/uzip/prometheus.yml", "--storage.tsdb.path=/prometheus", "--storage.tsdb.retention.time={{ $.Values.monitoring.retention }}", "--storage.tsdb.retention.size=512MB", "--enable-feature=exemplar-storage"]
+          {{- else if eq $name "grafana" }}
+          env:
+            - { name: GF_AUTH_ANONYMOUS_ENABLED, value: "true" }
+            - { name: GF_AUTH_ANONYMOUS_ORG_ROLE, value: Viewer }
+            - { name: GF_AUTH_DISABLE_LOGIN_FORM, value: "true" }
+            - { name: GF_SECURITY_DISABLE_INITIAL_ADMIN_CREATION, value: "true" }
+            - { name: GF_ANALYTICS_REPORTING_ENABLED, value: "false" }
+            - { name: GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH, value: /etc/grafana/provisioning/dashboards/json/uzip.json }
+            - { name: PROMETHEUS_URL, value: "http://{{ $.Release.Name }}-prometheus:9090" }
+            - { name: JAEGER_URL, value: "http://{{ $.Release.Name }}-jaeger:16686" }
+          {{- end }}
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+            {{- if eq $name "grafana" }}
+            - { name: data, mountPath: /var/lib/grafana }
+            - { name: config, mountPath: /etc/grafana/provisioning/datasources/datasources.yaml, subPath: datasources.yaml }
+            - { name: config, mountPath: /etc/grafana/provisioning/dashboards/provider.yaml, subPath: provider.yaml }
+            - { name: dashboard, mountPath: /etc/grafana/provisioning/dashboards/json }
+            {{- else if ne $name "jaeger" }}
+            - { name: config, mountPath: /etc/uzip }
+            {{- if eq $name "prometheus" }}
+            - { name: data, mountPath: /prometheus }
+            {{- end }}
+            {{- end }}
+      volumes:
+        - { name: tmp, emptyDir: { sizeLimit: 64Mi } }
+        {{- if ne $name "jaeger" }}
+        - { name: config, configMap: { name: {{ $.Release.Name }}-monitoring } }
+        {{- end }}
+        {{- if eq $name "grafana" }}
+        - { name: dashboard, configMap: { name: {{ $.Release.Name }}-dashboard-json } }
+        {{- end }}
+        {{- if or (eq $name "grafana") (eq $name "prometheus") }}
+        - { name: data, emptyDir: { sizeLimit: 1Gi } }
+        {{- end }}
+{{- end }}
+{{- end }}

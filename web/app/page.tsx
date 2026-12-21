@@ -1,37 +1,39 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
-import { graphql } from "./api";
-import { AuthGuard } from "./auth";
+import { ArrowRight, ChartNoAxesColumn, Link2, Plus } from "lucide-react";
+import { Traffic } from "./traffic";
+import { useQuery } from "./query";
 
-type Summary = { total_clicks: number; unique_visitors: number };
+type Recent = { id: string; alias: string; destination: string; archived_at?: string; expires_at?: string };
 
 export default function Home() {
-  return <AuthGuard><Overview /></AuthGuard>;
-}
-
-function Overview() {
-  const [summary, setSummary] = useState<Summary>();
-  const [error, setError] = useState("");
-  useEffect(() => {
-    graphql<{ analyticsSummary: Summary }>("query Overview { analyticsSummary { total_clicks unique_visitors } }")
-      .then(result => setSummary(result.analyticsSummary))
-      .catch(reason => setError(reason.message));
-  }, []);
-  return (
-    <>
-      <header className="page-header"><div><p className="eyebrow">Workspace overview</p><h1>Short links.<br/>Clear signals.</h1></div><Link className="button" href="/links">Create a link</Link></header>
-      {error && <p className="error" role="alert">{error}</p>}
-      <section className="grid three">
-        <article className="metric"><span>Total clicks</span><strong>{summary ? summary.total_clicks.toLocaleString() : "—"}</strong><small>Last 30 days</small></article>
-        <article className="metric"><span>Unique visitors</span><strong>{summary ? summary.unique_visitors.toLocaleString() : "—"}</strong><small>Privacy-preserving daily IDs</small></article>
-        <article className="metric accent"><span>Pipeline</span><strong>Async</strong><small>Redirects and analytics are decoupled</small></article>
-      </section>
-      <section className="panel">
-        <p className="eyebrow">Getting started</p><h2>From long URL to useful signal</h2>
-        <div className="steps"><div><b>01</b><span>Create a memorable alias</span></div><div><b>02</b><span>Share the short URL</span></div><div><b>03</b><span>Explore click analytics</span></div></div>
-      </section>
-    </>
+  const { data, error, loading } = useQuery<{ links: Recent[] }>(
+    "query Recent { links(limit: 5) { id alias destination archived_at expires_at } }"
   );
+  return <>
+    <header className="page-header">
+      <h1>Overview</h1>
+      <Link className="button" href="/links?create=1"><Plus/>New link</Link>
+    </header>
+    <Traffic overview/>
+    <section className="panel">
+      <div className="section-title">
+        <h2>Recent links</h2>
+        <Link className="text-link" href="/links">View all <ArrowRight/></Link>
+      </div>
+      {loading && <p role="status">Loading links…</p>}
+      {error && <p className="error" role="alert">{error}</p>}
+      {data?.links.length === 0 && <p className="empty">Your newest links will appear here. <Link href="/links?create=1">Create a link</Link></p>}
+      <div className="list">{data?.links.map(link => <article key={link.id}>
+        <div className="entry"><span className="glyph"><Link2/></span><div className="link-details">
+          <strong>/{link.alias}</strong><p>{link.destination}</p>
+        </div></div>
+        <div className="actions">
+          <small>{link.archived_at ? "Archived" : link.expires_at && Date.parse(link.expires_at) <= Date.now() ? "Expired" : "Active"}</small>
+          <Link className="icon" href={`/analytics?link=${link.id}`} aria-label={`Analytics for /${link.alias}`}><ChartNoAxesColumn/></Link>
+        </div>
+      </article>)}</div>
+    </section>
+  </>;
 }

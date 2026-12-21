@@ -1,0 +1,20 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [".."]
+patches:
+  - target:
+      group: argoproj.io
+      version: v1alpha1
+      kind: AppProject
+      name: uzip
+    patch: |-
+      - op: remove
+        path: /spec/destinations/0
+  - target:
+      group: argoproj.io
+      version: v1alpha1
+      kind: ApplicationSet
+      name: uzip
+    patch: |-
+      - op: remove
+        path: /spec/generators/0/git/files/0

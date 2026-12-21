@@ -27,7 +27,7 @@ func migrate(ctx context.Context, databaseURL, directory string) error {
 	if _, err := tx.Exec(ctx, `CREATE TABLE IF NOT EXISTS render_schema_migrations (version integer PRIMARY KEY)`); err != nil {
 		return err
 	}
-	for i, files := range [][]string{{"001_initial.sql", "schema.sql"}, {"004_link_notifications.sql"}, {"005_api_key_auth.sql"}} {
+	for i, files := range [][]string{{"001_initial.sql", "schema.sql"}, {"004_link_notifications.sql"}, {"005_api_key_auth.sql"}, {"006_activity.sql"}} {
 		version := i + 1
 		var applied bool
 		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM render_schema_migrations WHERE version = $1)`, version).Scan(&applied); err != nil {

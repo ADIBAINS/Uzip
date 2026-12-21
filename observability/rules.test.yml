@@ -1,0 +1,39 @@
+rule_files: [../deploy/helm/uzip/files/rules.yaml]
+evaluation_interval: 15s
+tests:
+  - interval: 30s
+    input_series:
+      - series: 'up{job="uzip",service="redirect"}'
+        values: '0x8'
+      - series: 'up{job="uzip",service="control-api"}'
+        values: '1x8'
+      - series: 'uzip_click_events_total{outcome="dlq",service="event-processor"}'
+        values: '0 1 1 1 1'
+    alert_rule_test:
+      - eval_time: 90s
+        alertname: UzipServiceUnavailable
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: UzipServiceUnavailable
+        exp_alerts:
+          - exp_labels: { severity: critical, service: redirect }
+            exp_annotations:
+              summary: All redirect scrape targets are down
+              description: Check the service endpoints, readiness and network policy.
+      - eval_time: 1m
+        alertname: UzipDeadLetters
+        exp_alerts:
+          - exp_labels: { severity: warning, service: event-processor }
+            exp_annotations: { summary: Click events routed to the dead letter topic }
+  - interval: 30s
+    input_series:
+      - series: 'uzip_http_requests_total{service="redirect",status="302"}'
+        values: '0+98x25'
+      - series: 'uzip_http_requests_total{service="redirect",status="503"}'
+        values: '0+2x25'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: UzipHighErrorRate
+        exp_alerts:
+          - exp_labels: { service: redirect, severity: critical }
+            exp_annotations: { summary: "redirect is returning more than 1% server errors" }

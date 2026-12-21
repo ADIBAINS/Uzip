@@ -43,12 +43,12 @@ func TestTenantRowLevelSecurity(t *testing.T) {
 	if _, err := db.GetLink(ctx, tenantB, link.ID); err != ErrNotFound {
 		t.Fatalf("tenant B accessed tenant A link: %v", err)
 	}
-	if _, err := db.ArchiveLink(ctx, tenantB, link.ID); err != ErrNotFound {
+	if _, err := db.ArchiveLink(ctx, model.Principal{TenantID: tenantB}, link.ID); err != ErrNotFound {
 		t.Fatalf("tenant B mutated tenant A link: %v", err)
 	}
 
 	digest := sha256.Sum256([]byte(uuid.NewString()))
-	key, err := db.CreateAPIKey(ctx, tenantA, "integration", "uz_live_test", digest[:])
+	key, err := db.CreateAPIKey(ctx, model.Principal{TenantID: tenantA}, "integration", "uz_live_test", digest[:])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +64,7 @@ func TestTenantRowLevelSecurity(t *testing.T) {
 	if err != nil || len(keys) != 0 {
 		t.Fatalf("tenant B accessed tenant A's key: %+v, %v", keys, err)
 	}
-	if err := db.RevokeAPIKey(ctx, tenantA, key.ID); err != nil {
+	if err := db.RevokeAPIKey(ctx, model.Principal{TenantID: tenantA}, key.ID); err != nil {
 		t.Fatal(err)
 	}
 	if principal, err := db.AuthenticateAPIKey(ctx, digest[:]); err != nil || principal != (model.Principal{}) {
@@ -84,12 +84,67 @@ func TestTenantRowLevelSecurity(t *testing.T) {
 	if matches, err := db.ListLinks(ctx, tenantA, "%", 20, 0); err != nil || len(matches) != 0 {
 		t.Fatalf("literal percent search = %v, %v", matches, err)
 	}
-	archived, err := db.ArchiveLink(ctx, tenantA, link.ID)
+	archived, err := db.ArchiveLink(ctx, model.Principal{TenantID: tenantA}, link.ID)
 	if err != nil || archived.ArchivedAt == nil {
 		t.Fatalf("archive = %v, %v", archived, err)
 	}
-	again, err := db.ArchiveLink(ctx, tenantA, link.ID)
+	again, err := db.ArchiveLink(ctx, model.Principal{TenantID: tenantA}, link.ID)
 	if err != nil || again.ArchivedAt == nil || !again.ArchivedAt.Equal(*archived.ArchivedAt) {
 		t.Fatalf("repeated archive = %v, %v", again, err)
+	}
+}
+
+func TestLinkEditVersionAndActivity(t *testing.T) {
+	ctx := context.Background()
+	db, err := OpenPostgres(ctx, os.Getenv("TEST_DATABASE_URL"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	admin, err := OpenPostgres(ctx, os.Getenv("TEST_DATABASE_ADMIN_URL"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close()
+	p := model.Principal{TenantID: uuid.NewString(), UserID: uuid.NewString()}
+	other := model.Principal{TenantID: uuid.NewString()}
+	if _, err = admin.Pool.Exec(ctx, `INSERT INTO tenants(id,name,slug) VALUES($1,'A',$2)`, p.TenantID, p.TenantID); err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Pool.Exec(ctx, `DELETE FROM tenants WHERE id=$1`, p.TenantID)
+	link, err := db.CreateLink(ctx, p, model.CreateLink{Alias: "edit-" + p.TenantID, Destination: "https://example.com", Redirect: 302})
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := model.UpdateLink{Destination: "https://example.org/new", Redirect: 301, UpdatedAt: link.UpdatedAt}
+	if _, err = db.UpdateLink(ctx, other, link.ID, input); err != ErrNotFound {
+		t.Fatalf("cross-tenant edit: %v", err)
+	}
+	edited, err := db.UpdateLink(ctx, p, link.ID, input)
+	if err != nil || edited.Destination != input.Destination || edited.Redirect != 301 || edited.Alias != link.Alias {
+		t.Fatalf("update: %+v %v", edited, err)
+	}
+	if _, err = db.UpdateLink(ctx, p, link.ID, input); err != ErrConflict {
+		t.Fatalf("stale edit: %v", err)
+	}
+	for range 2 {
+		if _, err = db.ArchiveLink(ctx, p, link.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	input.UpdatedAt = edited.UpdatedAt
+	if _, err = db.UpdateLink(ctx, p, link.ID, input); err != ErrConflict {
+		t.Fatalf("archived edit: %v", err)
+	}
+	stats, err := db.LinkStats(ctx, p.TenantID)
+	if err != nil || stats.Archived != 1 || stats.Active != 0 {
+		t.Fatalf("totals: %+v %v", stats, err)
+	}
+	log, err := db.ListActivity(ctx, p.TenantID, 20)
+	if err != nil || len(log) != 3 || log[0].Action != "archived" || log[1].Action != "updated" || log[2].Action != "created" || log[0].ActorID == nil || *log[0].ActorID != p.UserID {
+		t.Fatalf("activity: %+v %v", log, err)
+	}
+	if log, err = db.ListActivity(ctx, other.TenantID, 20); err != nil || len(log) != 0 {
+		t.Fatalf("cross-tenant activity: %+v %v", log, err)
 	}
 }

@@ -1,0 +1,40 @@
+# Disposable Kind sandbox only. Data services use ephemeral volumes.
+global:
+  environment: local
+  imageRegistry: localhost
+  imageTag: dev
+  imagePullPolicy: Never
+localDependencies: true
+existingSecret: ""
+externalSecrets: { enabled: false }
+ingress: { enabled: false }
+autoscaling: { enabled: false }
+disruptionBudgets: false
+config:
+  devAuth: true
+  trustProxy: false
+  kafkaIAM: false
+  clickhouseSecure: false
+  redirectBaseURL: http://localhost:8081
+  dashboardOrigin: http://localhost:3000
+  allowedOrigins: http://localhost:3000
+  traceRatio: "1"
+secrets:
+  postgresAdminURL: postgres://uzip:uzip@postgres:5432/uzip?sslmode=disable
+  appDatabasePassword: local-demo
+  postgresURL: postgres://uzip_app:local-demo@postgres:5432/uzip?sslmode=disable
+  redisURL: redis://redis:6379/0
+  kafkaBrokers: kafka:9092
+  clickhouseAddr: clickhouse:9000
+  clickhousePassword: local-demo
+services:
+  dashboard: { replicas: 1 }
+  control-api: { replicas: 1 }
+  redirect: { replicas: 1 }
+  event-processor: { replicas: 1 }
+  analytics-api: { replicas: 1 }
+clickhouse: { enabled: true }
+monitoring: { bundled: true }
+resources:
+  requests: { cpu: 25m, memory: 48Mi }
+  limits: { cpu: "1", memory: 384Mi }

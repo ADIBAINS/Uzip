@@ -4,10 +4,10 @@ import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@redis/client";
 import { demoMode, upstream } from "./upstream";
 
-const callback = process.env.NEXT_PUBLIC_COGNITO_REDIRECT_URI || "http://localhost:3000/auth/callback";
-const logoutURL = process.env.NEXT_PUBLIC_COGNITO_LOGOUT_URI || "http://localhost:3000";
-const cognito = process.env.NEXT_PUBLIC_COGNITO_DOMAIN;
-const clientID = process.env.NEXT_PUBLIC_COGNITO_CLIENT_ID;
+const callback = process.env.COGNITO_REDIRECT_URI || `${process.env.UZIP_DASHBOARD_ORIGIN || "http://localhost:3000"}/auth/callback`;
+const logoutURL = process.env.COGNITO_LOGOUT_URI || new URL(callback).origin;
+const cognito = process.env.COGNITO_DOMAIN;
+const clientID = process.env.COGNITO_CLIENT_ID || process.env.COGNITO_AUDIENCE;
 const sessionTTL = demoMode ? 60 * 60 : 7 * 24 * 60 * 60;
 const idPattern = /^[A-Za-z0-9_-]{43}$/;
 

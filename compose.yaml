@@ -1,4 +1,31 @@
 name: uzip
+
+x-application: &application
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  restart: unless-stopped
+  stop_grace_period: 35s
+  logging:
+    driver: local
+    options: { max-size: 10m, max-file: "3" }
+
+x-service-env: &service-env
+  POSTGRES_URL: postgres://uzip_app:change-me-in-production@postgres:5432/uzip?sslmode=disable
+  REDIS_URL: redis://redis:6379/0
+  KAFKA_BROKERS: kafka:29092
+  KAFKA_IAM: "false"
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
+  OTEL_RESOURCE_ATTRIBUTES: deployment.environment.name=local
+  OTEL_TRACES_SAMPLER: parentbased_traceidratio
+  OTEL_TRACES_SAMPLER_ARG: "${UZIP_TRACE_RATIO:-1}"
+  CLICKHOUSE_ADDR: clickhouse:9000
+  CLICKHOUSE_DATABASE: uzip
+  CLICKHOUSE_PASSWORD: uzip
+  DEV_AUTH: "true"
+  REDIRECT_BASE_URL: http://localhost:${UZIP_REDIRECT_PORT:-8081}
+  ALLOWED_ORIGINS: http://localhost:${UZIP_DASHBOARD_PORT:-3000}
+
 services:
   postgres:
     image: postgres:17-alpine
@@ -6,12 +33,12 @@ services:
       POSTGRES_USER: uzip
       POSTGRES_PASSWORD: uzip
       POSTGRES_DB: uzip
-    ports: ["${UZIP_POSTGRES_PORT:-5432}:5432"]
+    ports: ["127.0.0.1:${UZIP_POSTGRES_PORT:-5432}:5432"]
     volumes:
       - postgres-data:/var/lib/postgresql/data
       - ./migrations/postgres:/docker-entrypoint-initdb.d:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U uzip"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U uzip -d uzip"]
       interval: 3s
       timeout: 3s
       retries: 20
@@ -20,17 +47,18 @@ services:
     image: postgres:17-alpine
     environment:
       PGPASSWORD: uzip
-    command: ["psql", "-h", "postgres", "-U", "uzip", "-d", "uzip", "-v", "ON_ERROR_STOP=1", "-f", "/init/003_local_role_grants.sql", "-f", "/init/004_link_notifications.sql", "-f", "/init/005_api_key_auth.sql"]
+    command: ["psql", "-h", "postgres", "-U", "uzip", "-d", "uzip", "-v", "ON_ERROR_STOP=1", "-f", "/init/003_local_role_grants.sql", "-f", "/init/004_link_notifications.sql", "-f", "/init/005_api_key_auth.sql", "-f", "/init/006_activity.sql"]
     volumes:
       - ./migrations/postgres/003_local_role_grants.sql:/init/003_local_role_grants.sql:ro
       - ./migrations/postgres/004_link_notifications.sql:/init/004_link_notifications.sql:ro
       - ./migrations/postgres/005_api_key_auth.sql:/init/005_api_key_auth.sql:ro
+      - ./migrations/postgres/006_activity.sql:/init/006_activity.sql:ro
     depends_on:
       postgres: { condition: service_healthy }
 
   redis:
     image: redis:7.4-alpine
-    ports: ["${UZIP_REDIS_PORT:-6379}:6379"]
+    ports: ["127.0.0.1:${UZIP_REDIS_PORT:-6379}:6379"]
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 3s
@@ -50,7 +78,8 @@ services:
       - --check=false
       - --kafka-addr=internal://0.0.0.0:29092,external://0.0.0.0:9092
       - --advertise-kafka-addr=internal://kafka:29092,external://localhost:${UZIP_KAFKA_PORT:-9092}
-    ports: ["${UZIP_KAFKA_PORT:-9092}:9092", "${UZIP_KAFKA_ADMIN_PORT:-9644}:9644"]
+    volumes: [kafka-data:/var/lib/redpanda/data]
+    ports: ["127.0.0.1:${UZIP_KAFKA_PORT:-9092}:9092", "127.0.0.1:${UZIP_KAFKA_ADMIN_PORT:-9644}:9644"]
     healthcheck:
       test: ["CMD-SHELL", "rpk cluster health | grep -q 'Healthy:.*true'"]
       interval: 5s
@@ -58,9 +87,11 @@ services:
       retries: 20
 
   kafka-init:
-    image: redpandadata/redpanda:v24.3.18
-    entrypoint: ["/bin/sh", "-c"]
-    command: ["rpk topic create clicks.raw.v1 clicks.dlq.v1 --brokers kafka:29092 || true"]
+    build:
+      context: .
+      args: { SERVICE: topic-init }
+    environment:
+      KAFKA_BROKERS: kafka:29092
     depends_on:
       kafka: { condition: service_healthy }
 
@@ -69,7 +100,7 @@ services:
     environment:
       CLICKHOUSE_USER: default
       CLICKHOUSE_PASSWORD: uzip
-    ports: ["${UZIP_CLICKHOUSE_HTTP_PORT:-8123}:8123", "${UZIP_CLICKHOUSE_PORT:-9000}:9000"]
+    ports: ["127.0.0.1:${UZIP_CLICKHOUSE_HTTP_PORT:-8123}:8123", "127.0.0.1:${UZIP_CLICKHOUSE_PORT:-9000}:9000"]
     volumes:
       - clickhouse-data:/var/lib/clickhouse
       - ./migrations/clickhouse:/docker-entrypoint-initdb.d:ro
@@ -89,38 +120,30 @@ services:
       clickhouse: { condition: service_healthy }
 
   control-api:
+    <<: *application
     build:
       context: .
       args: { SERVICE: control-api }
-    environment: &service-env
-      POSTGRES_URL: postgres://uzip_app:change-me-in-production@postgres:5432/uzip?sslmode=disable
-      REDIS_URL: redis://redis:6379/0
-      KAFKA_BROKERS: kafka:29092
-      KAFKA_IAM: "false"
-      OTEL_EXPORTER_OTLP_ENDPOINT: jaeger:4317
-      CLICKHOUSE_ADDR: clickhouse:9000
-      CLICKHOUSE_DATABASE: uzip
-      CLICKHOUSE_PASSWORD: uzip
-      DEV_AUTH: "true"
-      REDIRECT_BASE_URL: http://localhost:8081
-      ALLOWED_ORIGINS: http://localhost:${UZIP_DASHBOARD_PORT:-3000}
+    environment:
+      <<: *service-env
       NOTIFICATION_WEBHOOK_URL: ${NOTIFICATION_WEBHOOK_URL:-}
       NOTIFICATION_WEBHOOK_TOKEN: ${NOTIFICATION_WEBHOOK_TOKEN:-}
       NOTIFICATION_WEBHOOK_FORMAT: ${NOTIFICATION_WEBHOOK_FORMAT:-webhook}
-    ports: ["8080:8080"]
+    ports: ["127.0.0.1:${UZIP_CONTROL_PORT:-8080}:8080"]
     depends_on:
       postgres: { condition: service_healthy }
       postgres-role-init: { condition: service_completed_successfully }
       redis: { condition: service_healthy }
 
   redirect:
+    <<: *application
     build:
       context: .
       args: { SERVICE: redirect }
     environment:
       <<: *service-env
       PORT: "8081"
-    ports: ["8081:8081"]
+    ports: ["127.0.0.1:${UZIP_REDIRECT_PORT:-8081}:8081"]
     depends_on:
       postgres: { condition: service_healthy }
       postgres-role-init: { condition: service_completed_successfully }
@@ -129,12 +152,14 @@ services:
       kafka-init: { condition: service_completed_successfully }
 
   event-processor:
+    <<: *application
     build:
       context: .
       args: { SERVICE: event-processor }
     environment:
       <<: *service-env
       PORT: "8082"
+    ports: ["127.0.0.1:${UZIP_PROCESSOR_PORT:-8082}:8082"]
     depends_on:
       postgres-role-init: { condition: service_completed_successfully }
       kafka: { condition: service_healthy }
@@ -143,54 +168,82 @@ services:
       clickhouse-schema-init: { condition: service_completed_successfully }
 
   analytics-api:
+    <<: *application
     build:
       context: .
       args: { SERVICE: analytics-api }
     environment:
       <<: *service-env
       PORT: "8083"
-    ports: ["8083:8083"]
+    ports: ["127.0.0.1:${UZIP_ANALYTICS_PORT:-8083}:8083"]
     depends_on:
       clickhouse: { condition: service_healthy }
       clickhouse-schema-init: { condition: service_completed_successfully }
       postgres-role-init: { condition: service_completed_successfully }
 
   dashboard:
+    <<: *application
     build: ./web
+    tmpfs: ["/tmp", "/app/.next/cache:uid=65532,gid=65532"]
     environment:
+      DEV_AUTH: "true"
+      UZIP_DASHBOARD_ORIGIN: http://localhost:${UZIP_DASHBOARD_PORT:-3000}
+      REDIRECT_BASE_URL: http://localhost:${UZIP_REDIRECT_PORT:-8081}
       CONTROL_API_URL: http://control-api:8080
       ANALYTICS_API_URL: http://analytics-api:8083
       REDIS_URL: redis://redis:6379/0
-    ports: ["${UZIP_DASHBOARD_PORT:-3000}:3000"]
+    ports: ["127.0.0.1:${UZIP_DASHBOARD_PORT:-3000}:3000"]
     depends_on:
       - control-api
       - analytics-api
 
   prometheus:
-    image: prom/prometheus:v3.2.1
-    command: ["--config.file=/etc/prometheus/prometheus.yml"]
+    image: prom/prometheus:v3.17.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=7d
+      - --storage.tsdb.retention.size=1GB
+      - --enable-feature=exemplar-storage
     volumes:
       - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
-    ports: ["${UZIP_PROMETHEUS_PORT:-9090}:9090"]
+      - ./deploy/helm/uzip/files/rules.yaml:/etc/prometheus/rules/uzip.yaml:ro
+      - prometheus-data:/prometheus
+    ports: ["127.0.0.1:${UZIP_PROMETHEUS_PORT:-9090}:9090"]
 
   grafana:
-    image: grafana/grafana:11.5.2
+    image: grafana/grafana:13.4.0
     environment:
-      GF_SECURITY_ADMIN_USER: admin
-      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${UZIP_GRAFANA_PASSWORD:-local-uzip}
       GF_AUTH_ANONYMOUS_ENABLED: "true"
       GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/provisioning/dashboards/json/uzip.json
+      PROMETHEUS_URL: http://prometheus:9090
+      JAEGER_URL: http://jaeger:16686
     volumes:
-      - ./observability/grafana:/etc/grafana/provisioning:ro
-    ports: ["${UZIP_GRAFANA_PORT:-3001}:3000"]
-    depends_on: [prometheus]
+      - ./deploy/helm/uzip/files/grafana:/etc/grafana/provisioning:ro
+      - grafana-data:/var/lib/grafana
+    ports: ["127.0.0.1:${UZIP_GRAFANA_PORT:-3001}:3000"]
+    depends_on: [prometheus, jaeger]
+
+  otel-collector:
+    image: otel/opentelemetry-collector:0.167.0
+    command: ["--config=/etc/otelcol/collector.yaml"]
+    environment:
+      JAEGER_ENDPOINT: jaeger:4317
+    volumes:
+      - ./deploy/helm/uzip/files/collector.yaml:/etc/otelcol/collector.yaml:ro
+    ports: ["127.0.0.1:${UZIP_OTLP_PORT:-4317}:4317", "127.0.0.1:${UZIP_OTLP_HTTP_PORT:-4318}:4318"]
+    depends_on: [jaeger]
 
   jaeger:
-    image: jaegertracing/all-in-one:1.65.0
-    environment:
-      COLLECTOR_OTLP_ENABLED: "true"
-    ports: ["${UZIP_JAEGER_PORT:-16686}:16686", "${UZIP_OTLP_PORT:-4317}:4317"]
+    image: jaegertracing/jaeger:2.13.0
+    ports: ["127.0.0.1:${UZIP_JAEGER_PORT:-16686}:16686"]
 
 volumes:
   postgres-data:
   clickhouse-data:
+  kafka-data:
+  grafana-data:
+  prometheus-data:

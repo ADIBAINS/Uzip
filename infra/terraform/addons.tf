@@ -129,3 +129,41 @@ resource "helm_release" "metrics_server" {
   }
   depends_on = [module.eks]
 }
+
+# Only staging runs ClickHouse on a persistent Kubernetes volume.
+module "ebs_csi_irsa" {
+  count   = var.environment == "staging" ? 1 : 0
+  source  = "terraform-aws-modules/iam/aws//modules/iam-role-for-service-accounts-eks"
+  version = "5.59.0"
+
+  role_name             = "${local.name}-ebs-csi"
+  attach_ebs_csi_policy = true
+  oidc_providers = {
+    main = {
+      provider_arn               = module.eks.oidc_provider_arn
+      namespace_service_accounts = ["kube-system:ebs-csi-controller-sa"]
+    }
+  }
+  tags = local.tags
+}
+
+resource "aws_eks_addon" "ebs_csi" {
+  count                    = length(module.ebs_csi_irsa)
+  cluster_name             = module.eks.cluster_name
+  addon_name               = "aws-ebs-csi-driver"
+  service_account_role_arn = module.ebs_csi_irsa[0].iam_role_arn
+  depends_on               = [module.eks]
+}
+
+resource "kubernetes_storage_class_v1" "clickhouse" {
+  count = length(aws_eks_addon.ebs_csi)
+  metadata {
+    name = "uzip-gp3"
+  }
+  storage_provisioner    = "ebs.csi.aws.com"
+  volume_binding_mode    = "WaitForFirstConsumer"
+  allow_volume_expansion = true
+  reclaim_policy         = "Retain"
+  parameters             = { type = "gp3", encrypted = "true" }
+  depends_on             = [aws_eks_addon.ebs_csi]
+}

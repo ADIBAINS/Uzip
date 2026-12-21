@@ -1,0 +1,21 @@
+# Rendering fixtures only. These images are deliberately not deployable.
+global:
+  imageRegistry: 111111111111.dkr.ecr.us-east-1.amazonaws.com
+  imageDigests:
+    dashboard: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    control-api: sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+    analytics-api: sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+    event-processor: sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
+    redirect: sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
+    topic-init: sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff
+serviceAccountRoleArn: arn:aws:iam::111111111111:role/uzip-ci
+secretReaderRoleArn: arn:aws:iam::111111111111:role/uzip-ci-secrets
+config:
+  cognitoIssuer: https://cognito-idp.us-east-1.amazonaws.com/us-east-1_fixture
+  cognitoAudience: test-client
+  cognitoDomain: https://auth.example.com
+  otelEndpoint: http://otel-collector.monitoring.svc:4317
+monitoring:
+  serviceMonitor: true
+  prometheusRule: true
+  labels: { release: monitoring }

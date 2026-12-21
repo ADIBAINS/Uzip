@@ -1,32 +1,74 @@
 apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: uzip
+  namespace: argocd
+spec:
+  description: Uzip workloads and namespace-local dependencies
+  sourceRepos: ["https://github.com/ADIBAINS/Uzip.git"]
+  destinations:
+    - { server: "https://kubernetes.default.svc", namespace: uzip-staging }
+    - { server: "https://kubernetes.default.svc", namespace: uzip-production }
+  clusterResourceWhitelist:
+    - { group: "", kind: Namespace }
+  namespaceResourceWhitelist:
+    - { group: "", kind: ConfigMap }
+    - { group: "", kind: Service }
+    - { group: "", kind: ServiceAccount }
+    - { group: apps, kind: Deployment }
+    - { group: apps, kind: StatefulSet }
+    - { group: batch, kind: Job }
+    - { group: batch, kind: CronJob }
+    - { group: networking.k8s.io, kind: NetworkPolicy }
+    - { group: networking.k8s.io, kind: Ingress }
+    - { group: policy, kind: PodDisruptionBudget }
+    - { group: autoscaling, kind: HorizontalPodAutoscaler }
+    - { group: external-secrets.io, kind: SecretStore }
+    - { group: external-secrets.io, kind: ExternalSecret }
+    - { group: monitoring.coreos.com, kind: ServiceMonitor }
+    - { group: monitoring.coreos.com, kind: PrometheusRule }
+---
+apiVersion: argoproj.io/v1alpha1
 kind: ApplicationSet
 metadata:
   name: uzip
   namespace: argocd
 spec:
+  goTemplate: true
+  goTemplateOptions: ["missingkey=error"]
   generators:
-    - list:
-        elements:
-          - environment: staging
-            namespace: uzip-staging
-            values: values-staging.yaml
-          - environment: production
-            namespace: uzip-production
-            values: values-production.yaml
+    - git:
+        repoURL: https://github.com/ADIBAINS/Uzip.git
+        revision: gitops
+        requeueAfterSeconds: 60
+        files:
+          - path: deploy/argocd/releases/staging.json
+          - path: deploy/argocd/releases/production.json
+  syncPolicy:
+    preserveResourcesOnDeletion: true
   template:
     metadata:
-      name: "uzip-{{environment}}"
+      name: 'uzip-{{ .environment }}'
     spec:
-      project: default
+      project: uzip
       source:
-        repoURL: https://github.com/adilbains/uzip.git
-        targetRevision: main
+        repoURL: https://github.com/ADIBAINS/Uzip.git
+        targetRevision: '{{ .revision }}'
         path: deploy/helm/uzip
         helm:
-          valueFiles: ["{{values}}"]
+          valueFiles: ['values-{{ .environment }}.yaml']
+          values: |
+            {{ .overrides | toJson }}
       destination:
         server: https://kubernetes.default.svc
-        namespace: "{{namespace}}"
+        namespace: 'uzip-{{ .environment }}'
+      ignoreDifferences:
+        - group: apps
+          kind: Deployment
+          jsonPointers: [/spec/replicas]
       syncPolicy:
-        automated: { prune: true, selfHeal: true }
-        syncOptions: [CreateNamespace=true]
+        automated: { prune: true, selfHeal: true, allowEmpty: false }
+        syncOptions: [CreateNamespace=true, PruneLast=true, RespectIgnoreDifferences=true, FailOnSharedResource=true]
+        retry:
+          limit: 4
+          backoff: { duration: 10s, factor: 2, maxDuration: 3m }

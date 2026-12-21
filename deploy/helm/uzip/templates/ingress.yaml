@@ -6,6 +6,11 @@ kind: Ingress
 metadata:
   name: {{ $.Release.Name }}-{{ $name }}
   annotations:
+    argocd.argoproj.io/sync-wave: "3"
+    alb.ingress.kubernetes.io/healthcheck-path: {{ ternary "/" "/ready" (eq $name "dashboard") | quote }}
+    {{- if eq $name "redirect" }}
+    alb.ingress.kubernetes.io/actions.private: '{"type":"fixed-response","fixedResponseConfig":{"contentType":"text/plain","statusCode":"404","messageBody":"Not found"}}'
+    {{- end }}
     alb.ingress.kubernetes.io/scheme: internet-facing
     alb.ingress.kubernetes.io/target-type: ip
     alb.ingress.kubernetes.io/group.name: {{ $.Values.ingress.groupName }}
@@ -24,7 +29,15 @@ spec:
     - host: {{ $host }}
       http:
         paths:
-          - path: /
+          {{- if eq $name "redirect" }}
+          {{- range $path := list "/metrics" "/live" "/ready" }}
+          - path: {{ $path }}
+            pathType: Exact
+            backend:
+              service: { name: private, port: { name: use-annotation } }
+          {{- end }}
+          {{- end }}
+          - path: {{ ternary "/api/v1" "/" (has $name (list "control-api" "analytics-api")) }}
             pathType: Prefix
             backend:
               service:

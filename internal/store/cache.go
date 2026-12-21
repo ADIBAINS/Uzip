@@ -18,6 +18,9 @@ func OpenCache(url string) (*Cache, error) {
 		return nil, err
 	}
 	options.ContextTimeoutEnabled = true
+	options.MaxRetries = -1
+	options.DialTimeout = 500 * time.Millisecond
+	options.DialerRetries = 1
 	return &Cache{Client: redis.NewClient(options)}, nil
 }
 
@@ -60,12 +63,30 @@ func (c *Cache) CacheResolvedLink(ctx context.Context, link model.Link) error {
 	return c.Client.SetNX(ctx, "link:"+link.Alias, data, ttl).Err()
 }
 
-func (c *Cache) CacheArchivedLink(ctx context.Context, link model.Link) error {
-	data, err := json.Marshal(link)
+// A delayed edit must never overwrite a newer edit or archive. Cache misses
+// use SET NX, so reads racing these updates cannot undo the write either.
+var replaceLink = redis.NewScript(`
+	local old = redis.call("GET",KEYS[1])
+	if old and old ~= "!" then
+		local ok, entry = pcall(cjson.decode,old)
+		if ok and type(entry)=="table" and tonumber(entry.cache_version or 0) > tonumber(ARGV[1]) then
+			return 0
+		end
+	end
+	redis.call("SET",KEYS[1],ARGV[2],"EX",60)
+	return 1
+`)
+
+func (c *Cache) CacheChangedLink(ctx context.Context, link model.Link) error {
+	version := link.UpdatedAt.UnixMicro()
+	data, err := json.Marshal(struct {
+		model.Link
+		Version int64 `json:"cache_version"`
+	}{link, version})
 	if err != nil {
 		return err
 	}
-	return c.Client.Set(ctx, "link:"+link.Alias, data, time.Minute).Err()
+	return replaceLink.Run(ctx, c.Client, []string{"link:" + link.Alias}, version, data).Err()
 }
 
 var tokenBucket = redis.NewScript(`

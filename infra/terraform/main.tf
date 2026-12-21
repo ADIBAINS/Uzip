@@ -17,14 +17,24 @@ module "vpc" {
 }
 
 module "eks" {
-  source                         = "terraform-aws-modules/eks/aws"
-  version                        = "20.37.2"
-  cluster_name                   = local.name
-  cluster_version                = "1.36"
-  cluster_endpoint_public_access = true
-  vpc_id                         = module.vpc.vpc_id
-  subnet_ids                     = module.vpc.private_subnets
-  enable_irsa                    = true
+  source                                   = "terraform-aws-modules/eks/aws"
+  version                                  = "20.37.2"
+  cluster_name                             = local.name
+  cluster_version                          = "1.36"
+  cluster_endpoint_public_access           = true
+  cluster_endpoint_private_access          = true
+  enable_cluster_creator_admin_permissions = true
+  cluster_addons = {
+    vpc-cni = {
+      before_compute       = true
+      configuration_values = jsonencode({ enableNetworkPolicy = "true" })
+    }
+    coredns    = {}
+    kube-proxy = {}
+  }
+  vpc_id      = module.vpc.vpc_id
+  subnet_ids  = module.vpc.private_subnets
+  enable_irsa = true
   eks_managed_node_groups = {
     default = {
       instance_types = ["m7i.large"]
@@ -184,8 +194,9 @@ resource "aws_cognito_user_pool_client" "dashboard" {
 }
 
 resource "aws_ecr_repository" "services" {
-  for_each = toset(["control-api", "redirect", "event-processor", "analytics-api", "dashboard", "topic-init"])
-  name     = "${var.project}-${each.value}"
+  for_each             = var.manage_release_resources ? toset(["control-api", "redirect", "event-processor", "analytics-api", "dashboard", "topic-init"]) : toset([])
+  image_tag_mutability = "IMMUTABLE"
+  name                 = "${var.project}-${each.value}"
   image_scanning_configuration { scan_on_push = true }
   encryption_configuration { encryption_type = "AES256" }
   tags = local.tags
@@ -217,10 +228,14 @@ data "aws_iam_policy_document" "workload_assume" {
     }
     condition {
       test     = "StringEquals"
+      variable = "${replace(module.eks.cluster_oidc_issuer_url, "https://", "")}:aud"
+      values   = ["sts.amazonaws.com"]
+    }
+    condition {
+      test     = "StringEquals"
       variable = "${replace(module.eks.cluster_oidc_issuer_url, "https://", "")}:sub"
       values = [
-        "system:serviceaccount:uzip-staging:uzip",
-        "system:serviceaccount:uzip-production:uzip"
+        "system:serviceaccount:uzip-${var.environment}:uzip-${var.environment}"
       ]
     }
   }
@@ -242,6 +257,7 @@ resource "aws_iam_role_policy" "workload" {
         Effect = "Allow"
         Action = [
           "kafka-cluster:Connect",
+          "kafka-cluster:WriteDataIdempotently",
           "kafka-cluster:DescribeTopic",
           "kafka-cluster:CreateTopic",
           "kafka-cluster:ReadData",
@@ -249,12 +265,11 @@ resource "aws_iam_role_policy" "workload" {
           "kafka-cluster:DescribeGroup",
           "kafka-cluster:AlterGroup"
         ]
-        Resource = "*"
-      },
-      {
-        Effect   = "Allow"
-        Action   = ["secretsmanager:GetSecretValue"]
-        Resource = aws_secretsmanager_secret.application.arn
+        Resource = [
+          aws_msk_serverless_cluster.kafka.arn,
+          "${replace(aws_msk_serverless_cluster.kafka.arn, ":cluster/", ":topic/")}/clicks.*",
+          "${replace(aws_msk_serverless_cluster.kafka.arn, ":cluster/", ":group/")}/uzip-*"
+        ]
       },
       {
         Effect   = "Allow"

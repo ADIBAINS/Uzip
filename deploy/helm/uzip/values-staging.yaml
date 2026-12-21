@@ -1,12 +1,13 @@
 global:
   environment: staging
-  imageTag: REPLACE_BY_RELEASE_PIPELINE
+  imageTag: ""
+  requireDigests: true
 
 services:
-  control-api: { port: 8080, replicas: 1, public: true, minReplicas: 1, maxReplicas: 3 }
-  redirect: { port: 8081, replicas: 2, public: true, minReplicas: 2, maxReplicas: 6 }
-  event-processor: { port: 8082, replicas: 1, public: false, minReplicas: 1, maxReplicas: 3 }
-  analytics-api: { port: 8083, replicas: 1, public: true, minReplicas: 1, maxReplicas: 3 }
+  control-api: { port: 8080, replicas: 1, minReplicas: 1, maxReplicas: 3 }
+  redirect: { port: 8081, replicas: 2, minReplicas: 2, maxReplicas: 6 }
+  event-processor: { port: 8082, replicas: 1, minReplicas: 1, maxReplicas: 3 }
+  analytics-api: { port: 8083, replicas: 1, minReplicas: 1, maxReplicas: 3 }
 
 externalSecrets:
   remoteSecretName: uzip/staging/application
@@ -17,3 +18,12 @@ config:
 clickhouse:
   enabled: true
   storage: 20Gi
+  storageClass: uzip-gp3
+
+ingress:
+  groupName: uzip-staging
+  hosts:
+    dashboard: app.staging.example.com
+    control-api: api.staging.example.com
+    redirect: u.staging.example.com
+    analytics-api: analytics.staging.example.com

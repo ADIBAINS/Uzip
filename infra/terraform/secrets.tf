@@ -64,3 +64,34 @@ resource "aws_s3_bucket_lifecycle_configuration" "clickhouse_backups" {
     }
   }
 }
+
+# Only the External Secrets JWT identity may fetch the application secret.
+resource "aws_iam_role" "secret_reader" {
+  name = "${local.name}-secret-reader"
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Principal = { Federated = module.eks.oidc_provider_arn }
+      Action    = "sts:AssumeRoleWithWebIdentity"
+      Condition = { StringEquals = {
+        "${replace(module.eks.cluster_oidc_issuer_url, "https://", "")}:aud" = "sts.amazonaws.com"
+        "${replace(module.eks.cluster_oidc_issuer_url, "https://", "")}:sub" = "system:serviceaccount:uzip-${var.environment}:uzip-${var.environment}-secrets"
+      } }
+    }]
+  })
+  tags = local.tags
+}
+
+resource "aws_iam_role_policy" "secret_reader" {
+  name = "application-secret"
+  role = aws_iam_role.secret_reader.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect   = "Allow"
+      Action   = ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"]
+      Resource = aws_secretsmanager_secret.application.arn
+    }]
+  })
+}

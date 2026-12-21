@@ -2,21 +2,28 @@ name: Staging Load Test
 on:
   workflow_dispatch:
     inputs:
-      base_url: { description: Redirect service URL, required: true }
-      alias: { description: Existing alias, required: true }
-      rate: { description: Requests per second, required: true, default: "1000" }
+      alias: { description: Existing staging alias, required: true }
+      mode:
+        type: choice
+        description: Normal redirects or an explicit rate-limit check
+        options: [redirect, throttle]
+        default: redirect
 permissions: { contents: read }
 jobs:
   k6:
+    if: github.ref == 'refs/heads/main'
+    environment: staging
     runs-on: ubuntu-latest
+    timeout-minutes: 8
     steps:
-      - uses: actions/checkout@v4
-      - uses: grafana/setup-k6-action@v1
-      - uses: grafana/run-k6-action@v1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: grafana/setup-k6-action@c47136d33d365efbeb9ae7266908b5dcf98cdece # v1.3.0
+      - name: Exercise only the configured staging host
         env:
-          BASE_URL: ${{ inputs.base_url }}
+          HOST: ${{ vars.REDIRECT_DOMAIN }}
           ALIAS: ${{ inputs.alias }}
-          RATE: ${{ inputs.rate }}
-          DURATION: 5m
-        with:
-          path: tests/load/redirect.js
+          MODE: ${{ inputs.mode }}
+        run: |
+          [[ "$HOST" =~ ^[a-zA-Z0-9.-]+$ && "$ALIAS" =~ ^[a-zA-Z0-9_-]{3,64}$ ]]
+          BASE_URL="https://$HOST" k6 run tests/load/redirect.js

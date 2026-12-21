@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Uzip API
-  version: 0.1.0
+  version: 0.2.0
 servers:
   - url: http://localhost:8080
 security:
@@ -46,6 +46,34 @@ paths:
         "201": { description: Link created }
         "409": { description: Alias already exists }
         "422": { description: Invalid link }
+  /api/v1/links/stats:
+    get:
+      summary: Count active, expired and archived links in the current workspace
+      responses:
+        "200":
+          description: Mutually exclusive counts across the entire tenant
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [active, expired, archived]
+                    properties:
+                      active: { type: integer, minimum: 0 }
+                      expired: { type: integer, minimum: 0 }
+                      archived: { type: integer, minimum: 0 }
+  /api/v1/activity:
+    get:
+      summary: List recent workspace changes for owners and admins
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 100, default: 50 } }
+      responses:
+        "200": { description: Newest audit entries first }
+        "403": { description: Requires an owner or administrator }
   /api/v1/links/{id}:
     parameters:
       - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
@@ -54,6 +82,29 @@ paths:
       responses:
         "200": { description: Link }
         "404": { description: Not found }
+    put:
+      summary: Edit a link without changing its alias
+      description: Send the last observed updated_at to prevent overwriting a concurrent edit. Send null for expires_at to remove expiration.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [destination, redirect_type, updated_at]
+              properties:
+                destination: { type: string, format: uri }
+                redirect_type: { type: integer, enum: [301, 302] }
+                expires_at: { type: [string, "null"], format: date-time }
+                updated_at: { type: string, format: date-time }
+      responses:
+        "200": { description: Updated link including a new updated_at }
+        "403": { description: Requires an owner or administrator }
+        "404": { description: Link not found }
+        "409": { description: Link changed or archived. Refresh before editing. }
+        "422": { description: Invalid ID, destination, redirect type, timestamp or future expiry }
+        "503": { description: Edit persisted but cache propagation was unconfirmed. Read back the link before retrying. }
     delete:
       summary: Archive a link
       security: [{ bearerAuth: [] }]
@@ -67,7 +118,7 @@ paths:
       responses:
         "200": { description: API keys }
     post:
-      summary: Create an API key; its secret is returned once
+      summary: Create an API key and return its secret once
       security: [{ bearerAuth: [] }]
       requestBody:
         required: true
@@ -91,6 +142,7 @@ paths:
     get:
       servers: [{ url: http://localhost:8083 }]
       summary: Get click and visitor totals
+      description: Use an increasing RFC3339 window of at most 400 days. The default is the last 30 days.
       parameters:
         - { in: query, name: link_id, schema: { type: string, format: uuid } }
         - { in: query, name: from, schema: { type: string, format: date-time } }
@@ -101,7 +153,10 @@ paths:
     get:
       servers: [{ url: http://localhost:8083 }]
       summary: Get bucketed click activity
+      description: Use an increasing RFC3339 window of at most 400 days. The default is the last 30 days.
       parameters:
+        - { in: query, name: from, schema: { type: string, format: date-time } }
+        - { in: query, name: to, schema: { type: string, format: date-time } }
         - { in: query, name: interval, schema: { type: string, enum: [hour, day, week] } }
         - { in: query, name: link_id, schema: { type: string, format: uuid } }
       responses:
@@ -110,7 +165,10 @@ paths:
     get:
       servers: [{ url: http://localhost:8083 }]
       summary: Get a dimensional breakdown
+      description: Use an increasing RFC3339 window of at most 400 days. The default is the last 30 days.
       parameters:
+        - { in: query, name: from, schema: { type: string, format: date-time } }
+        - { in: query, name: to, schema: { type: string, format: date-time } }
         - { in: path, name: dimension, required: true, schema: { type: string, enum: [country, device, browser, os, referrer] } }
         - { in: query, name: link_id, schema: { type: string, format: uuid } }
       responses:

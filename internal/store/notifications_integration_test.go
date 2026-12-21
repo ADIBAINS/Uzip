@@ -48,7 +48,7 @@ func TestNotificationLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.ArchiveLink(ctx, tenantID, archived.ID); err != nil {
+	if _, err := db.ArchiveLink(ctx, model.Principal{TenantID: tenantID}, archived.ID); err != nil {
 		t.Fatal(err)
 	}
 	for range 2 {

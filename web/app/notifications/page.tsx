@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { graphql } from "../api";
-import { AuthGuard } from "../auth";
+
 
 type Entry = {
   id: string;
@@ -23,10 +23,7 @@ function message(entry: Entry) {
 }
 
 export default function Notifications() {
-  return <AuthGuard><Inbox /></AuthGuard>;
-}
 
-function Inbox() {
   const [entries, setEntries] = useState<Entry[]>();
   const [error, setError] = useState("");
   useEffect(() => {

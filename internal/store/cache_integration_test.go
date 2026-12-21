@@ -36,10 +36,14 @@ func TestArchiveWinsAgainstRedirectCacheFill(t *testing.T) {
 	archived := link
 	now := time.Now()
 	archived.ArchivedAt = &now
-	if err := cache.CacheArchivedLink(ctx, archived); err != nil {
+	archived.UpdatedAt = now
+	if err := cache.CacheChangedLink(ctx, archived); err != nil {
 		t.Fatal(err)
 	}
 	if err := cache.CacheResolvedLink(ctx, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := cache.CacheChangedLink(ctx, link); err != nil {
 		t.Fatal(err)
 	}
 	cached, found, err := cache.GetLink(ctx, link.Alias)

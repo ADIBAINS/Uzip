@@ -103,3 +103,27 @@ type APIKey struct {
 	RevokedAt  *time.Time `json:"revoked_at,omitempty"`
 	CreatedAt  time.Time  `json:"created_at"`
 }
+
+// UpdateLink replaces the editable fields. Alias and tenant never change.
+type UpdateLink struct {
+	Destination string     `json:"destination"`
+	Redirect    int        `json:"redirect_type"`
+	ExpiresAt   *time.Time `json:"expires_at"`
+	UpdatedAt   time.Time  `json:"updated_at"`
+}
+
+type AuditEntry struct {
+	ID           int64     `json:"id"`
+	ActorID      *string   `json:"actor_id"`
+	Action       string    `json:"action"`
+	ResourceType string    `json:"resource_type"`
+	ResourceID   string    `json:"resource_id"`
+	Label        string    `json:"label"`
+	CreatedAt    time.Time `json:"created_at"`
+}
+
+type LinkStats struct {
+	Active   int64 `json:"active"`
+	Archived int64 `json:"archived"`
+	Expired  int64 `json:"expired"`
+}
