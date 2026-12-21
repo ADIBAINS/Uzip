@@ -16,8 +16,10 @@ COPY web/ ./
 ENV NEXT_TELEMETRY_DISABLED=1
 RUN --mount=type=cache,target=/app/.next/cache npm run build
 
-FROM node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f
-RUN apk add --no-cache bash tini
+# Keep the Node runtime on the builder's musl ABI without shipping npm or Yarn.
+FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
+RUN apk upgrade --no-cache && apk add --no-cache bash tini ca-certificates libstdc++
+COPY --from=dashboard /usr/local/bin/node /usr/local/bin/node
 WORKDIR /app
 COPY --from=backend /out/ /usr/local/bin/
 COPY --from=dashboard /app/.next/standalone ./
@@ -29,6 +31,6 @@ ENV NODE_ENV=production \
     NEXT_TELEMETRY_DISABLED=1 \
     UZIP_MIGRATION_DIR=/migrations \
     GOMEMLIMIT=48MiB
-USER node
+USER 65532:65532
 EXPOSE 10000
 ENTRYPOINT ["/sbin/tini", "--", "/bin/bash", "/usr/local/bin/uzip-start"]

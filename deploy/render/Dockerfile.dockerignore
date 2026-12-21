@@ -1,12 +1,9 @@
 **
 !go.mod
 !go.sum
-!internal/
 !internal/**/*.go
-!cmd/
 !cmd/**/*.go
 **/*_test.go
-!web/
 !web/app/
 !web/app/**
 !web/package.json

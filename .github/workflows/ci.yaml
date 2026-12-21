@@ -79,6 +79,11 @@ jobs:
           shellcheck -S error scripts/*.sh deploy/render/start.sh
           docker compose config -q
           docker compose --env-file .env.coexist.example config -q
+      - name: Validate REST contract
+        run: |
+          python3 -m venv "$RUNNER_TEMP/openapi"
+          "$RUNNER_TEMP/openapi/bin/python" -m pip install --quiet openapi-spec-validator==0.9.0
+          "$RUNNER_TEMP/openapi/bin/openapi-spec-validator" api/openapi.yaml
       - name: Check local, staging, production and Argo CD resources
         run: |
           mkdir -p "$RUNNER_TEMP/bin"

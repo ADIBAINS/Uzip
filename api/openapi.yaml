@@ -103,14 +103,14 @@ paths:
         "403": { description: Requires an owner or administrator }
         "404": { description: Link not found }
         "409": { description: Link changed or archived. Refresh before editing. }
-        "422": { description: Invalid ID, destination, redirect type, timestamp or future expiry }
+        "422": { description: "Invalid ID, destination, redirect type, timestamp or future expiry" }
         "503": { description: Edit persisted but cache propagation was unconfirmed. Read back the link before retrying. }
     delete:
       summary: Archive a link
       security: [{ bearerAuth: [] }]
       responses:
         "204": { description: Archived }
-        "503": { description: Archive saved, but redirect cache confirmation failed. Retry the request to confirm. }
+        "503": { description: "Archive saved, but redirect cache confirmation failed. Retry the request to confirm." }
   /api/v1/api-keys:
     get:
       summary: List API key metadata
