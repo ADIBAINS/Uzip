@@ -18,7 +18,7 @@ module "vpc" {
 
 module "eks" {
   source                                   = "terraform-aws-modules/eks/aws"
-  version                                  = "20.37.2"
+  version                                  = "21.30.2"
   cluster_name                             = local.name
   cluster_version                          = "1.36"
   cluster_endpoint_public_access           = true
