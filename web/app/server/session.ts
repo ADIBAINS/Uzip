@@ -37,7 +37,12 @@ function origin(request: NextRequest) {
 }
 
 export function sameOrigin(request: NextRequest) {
-  return request.headers.get("origin") === origin(request);
+  const source = request.headers.get("origin");
+  const site = request.headers.get("sec-fetch-site");
+  if (!source || (site && site !== "same-origin")) return false;
+  // Only the hosted demo has two public addresses. Never trust a forwarded host as an allowlist.
+  return source === origin(request) ||
+    (demoMode && process.env.UZIP_RENDER_DEMO === "true" && source === process.env.RENDER_EXTERNAL_URL);
 }
 
 function cookieOptions(request: NextRequest, maxAge: number) {

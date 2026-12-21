@@ -9,6 +9,8 @@ services:
     dockerfilePath: ./deploy/render/Dockerfile
     healthCheckPath: /ready
     envVars:
+      - key: UZIP_DASHBOARD_ORIGIN
+        value: https://uzip.adibains.me
       - key: UZIP_DEMO_DATASET
         value: devops-v1
       - key: POSTGRES_URL

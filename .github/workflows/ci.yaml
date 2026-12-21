@@ -156,11 +156,21 @@ jobs:
           docker build -f deploy/render/Dockerfile -t uzip-render:ci .
           docker run -d --name demo --network "${{ job.services.postgres.network }}" \
             -p 127.0.0.1:10000:10000 -e UZIP_DEMO_DATASET=devops-v1 \
+            -e UZIP_DASHBOARD_ORIGIN=https://links.example.test -e RENDER_EXTERNAL_URL=https://demo.onrender.test \
             -e POSTGRES_URL=postgres://uzip:uzip@postgres:5432/uzip?sslmode=disable \
             -e REDIS_URL=redis://redis:6379/0 uzip-render:ci
           curl -fsS --retry 20 --retry-delay 2 --retry-all-errors http://localhost:10000/ready
           curl -fsS http://localhost:10000/api/v1/links/stats |
             jq -e '.data == {active:24, archived:2, expired:2}'
+      - name: Verify custom domain and Render sign-in boundaries
+        run: |
+          login=http://localhost:10000/api/session/login
+          for site in https://links.example.test https://demo.onrender.test; do
+            curl -fsS -X POST -H "Origin: $site" -H "Sec-Fetch-Site: same-origin" "$login" | jq -e '.url == "/"'
+          done
+          for site in "" null https://links.example.test.invalid; do
+            test "$(curl -sS -o /dev/null -w '%{http_code}' -X POST -H "Origin: $site" "$login")" = 403
+          done
       - name: Demo diagnostics
         if: failure()
         run: docker logs demo
