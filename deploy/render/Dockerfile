@@ -16,6 +16,11 @@ COPY web/ ./
 ENV NEXT_TELEMETRY_DISABLED=1
 RUN --mount=type=cache,target=/app/.next/cache npm run build
 
+FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS sample
+RUN apk add --no-cache python3
+COPY scripts/seed-demo.py /scripts/seed-demo.py
+RUN python3 /scripts/seed-demo.py --render /sample
+
 # Keep the Node runtime on the builder's musl ABI without shipping npm or Yarn.
 FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 RUN apk upgrade --no-cache && apk add --no-cache bash tini ca-certificates libstdc++
@@ -26,6 +31,8 @@ COPY --from=dashboard /app/.next/standalone ./
 COPY --from=dashboard /app/.next/static ./.next/static
 COPY migrations/postgres/001_initial.sql migrations/postgres/004_link_notifications.sql \
     migrations/postgres/005_api_key_auth.sql migrations/postgres/006_activity.sql deploy/render/schema.sql /migrations/
+COPY --from=sample /sample/ /migrations/
+COPY deploy/render/demo.sql /migrations/
 COPY deploy/render/start.sh /usr/local/bin/uzip-start
 ENV NODE_ENV=production \
     NEXT_TELEMETRY_DISABLED=1 \

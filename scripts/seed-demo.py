@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """Populate an empty, local Uzip demo with reproducible traffic and lifecycle history."""
 
+import csv
 import datetime as dt
+import gzip
 import json
 import math
 import random
 import subprocess
+import sys
 import time
 import uuid
 from pathlib import Path
@@ -85,7 +88,7 @@ def uid(key):
 
 
 def generate():
-    statements = ["BEGIN;"]
+    statements = []
     clicks = []
     total = 0
     for i, (alias, destination, age, weight, end) in enumerate(CAMPAIGNS):
@@ -156,8 +159,22 @@ def generate():
         for kind, milestone, timestamp, expiry in notices:
             statements.append(f"""INSERT INTO link_notifications(tenant_id,recipient_id,link_id,alias,kind,milestone,expires_at,created_at,delivered_at)
                 VALUES('{TENANT}','{TENANT}','{link}',{sql(alias)},'{kind}',{milestone},{sql(expiry)},{sql(timestamp)},{sql(timestamp)});""")
-    statements.append("COMMIT;")
     return "\n".join(statements), "\n".join(clicks) + "\n", total
+
+
+def render_files(directory):
+    """Build a PostgreSQL fixture for the Render image. Never contact a database."""
+    directory.mkdir(parents=True, exist_ok=True)
+    statements, events, _ = generate()
+    (directory / "campaigns.sql").write_text(statements)
+    fields = ("event_id", "tenant_id", "link_id", "occurred_at", "visitor_id",
+              "country", "device", "browser", "os", "referrer")
+    with gzip.open(directory / "clicks.csv.gz", "wt", newline="") as output:
+        writer = csv.writer(output)
+        for line in events.splitlines():
+            row = json.loads(line)
+            if not row["is_bot"]:
+                writer.writerow([row[key] for key in fields])
 
 
 def main():
@@ -173,7 +190,7 @@ def main():
         print("Demo already contains data. No changes made.")
         return
     statements, events, total = generate()
-    postgres(statements)
+    postgres("BEGIN;\n" + statements + "\nCOMMIT;")
     clickhouse("INSERT INTO uzip.click_events FORMAT JSONEachRow", events)
     actual = int(clickhouse(f"SELECT count() FROM uzip.click_events FINAL WHERE tenant_id='{TENANT}' AND is_bot=0"))
     if actual != total:
@@ -183,6 +200,11 @@ def main():
 
 if __name__ == "__main__":
     try:
-        main()
+        if len(sys.argv) == 3 and sys.argv[1] == "--render":
+            render_files(Path(sys.argv[2]))
+        elif len(sys.argv) == 1:
+            main()
+        else:
+            raise SystemExit("usage: seed-demo.py [--render DIRECTORY]")
     except subprocess.CalledProcessError as exc:
         raise SystemExit(exc.stderr) from exc

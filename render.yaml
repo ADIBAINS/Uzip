@@ -2,11 +2,15 @@ services:
   - type: web
     name: uzip-demo
     runtime: docker
+    branch: main
+    autoDeployTrigger: commit
     plan: free
     region: singapore
     dockerfilePath: ./deploy/render/Dockerfile
     healthCheckPath: /ready
     envVars:
+      - key: UZIP_DEMO_DATASET
+        value: devops-v1
       - key: POSTGRES_URL
         fromDatabase:
           name: uzip-demo-db

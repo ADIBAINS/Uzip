@@ -15,3 +15,5 @@
 !migrations/postgres/*.sql
 !deploy/render/schema.sql
 !deploy/render/start.sh
+!deploy/render/demo.sql
+!scripts/seed-demo.py

@@ -20,7 +20,7 @@ func main() {
 	cfg := config.Load("10000")
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	if len(os.Args) == 2 && os.Args[1] == "migrate" {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
 		if err := migrate(ctx, cfg.PostgresURL, os.Getenv("UZIP_MIGRATION_DIR")); err != nil {
 			logger.Error("database migration failed", "error", err)
