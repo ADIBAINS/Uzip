@@ -14,9 +14,7 @@ services:
       - key: UZIP_DEMO_DATASET
         value: devops-v1
       - key: POSTGRES_URL
-        fromDatabase:
-          name: uzip-demo-db
-          property: connectionString
+        sync: false
       - key: REDIS_URL
         fromService:
           type: keyvalue
@@ -29,10 +27,3 @@ services:
     region: singapore
     ipAllowList: []
     maxmemoryPolicy: allkeys-lru
-
-databases:
-  - name: uzip-demo-db
-    databaseName: uzip
-    plan: free
-    region: singapore
-    ipAllowList: []
